@@ -40,6 +40,8 @@ import (
 //     ceiling (approval-required), which would refuse sends to threads in the default full-access mode.
 //   - A start with no first message opens a session that waits for one: that message starts the thread, which goes on
 //     under the same session id (t3codebridge_waiting.go).
+//   - A message with pictures goes through T3 Code's MCP attachment tools instead, sent with a full-access session the
+//     bridge signs in for that message and revokes after (t3codebridge_pictures.go).
 //
 //   - It reads what a live thread waits on, so a thread that asks shows as Needs you, and raises its questions as cards
 //     where T3 Code takes the bridge's answer (t3codebridge_questions.go).

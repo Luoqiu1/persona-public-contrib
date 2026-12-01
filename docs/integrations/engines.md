@@ -542,7 +542,9 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   (`t3 auth session issue --subject mcp-client`, labelled Persona, so it shows in T3 Code's settings), keeps the token in memory only and revokes
   the session when the bridge stops. A session T3 Code no longer takes ends the bridge, which issues a new one.
 - **Reading**: projects, threads and timelines through the server's `/mcp` endpoint (`t3_project_list`, `t3_thread_list`, `t3_thread_read`),
-  every 2 seconds. A thread is session `t3code-<thread id>`; its project's folder is its space. Messages, reasoning and tool calls are shown;
+  every 2 seconds. A thread is session `t3code-<thread id>`; its project's folder is its space. A thread T3 Code launched for an MCP caller,
+  every `t3 thread start` among them, has the id `mcp:<uuid>`: a character a session id does not take becomes `_`, and the first 8 hex
+  digits of the id's SHA-256 follow (`t3code-mcp_<uuid>-<hash>`), so two thread ids never share a session id. Messages, reasoning and tool calls are shown;
   checkpoints and other bookkeeping items are not. A call T3 Code records as a dynamic tool shows under its own tool's name with its input (an
   AskUserQuestion as the questions it asked), and a question as its text, options and, once answered, its answer, not as raw JSON.
 - **Waiting on the user**: a run that asks a question or wants an approval keeps running in T3 Code, and its thread's status says only

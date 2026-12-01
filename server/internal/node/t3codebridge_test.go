@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,7 @@ type fakeT3Code struct {
 	asked     map[string][]t3codeQuestion // request -> its questions
 	responds  []string                    // "<thread> <request> <answers as JSON>"
 	listCalls int                         // t3_thread_list calls: one a refresh
+	startID   string                      // the thread `t3 thread start` makes ("thr-new" when "")
 }
 
 // t3codeFakeThreads are the threads a fake T3 Code lists unless a test gives its own.
@@ -265,7 +267,7 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 		return json.Marshal(map[string]any{"threadId": args[3], "delivery": "queued"})
 	case strings.HasPrefix(joined, "thread start --json "):
 		f.starts = append(f.starts, args[3]+" "+stdin)
-		return json.Marshal(map[string]any{"threadId": "thr-new", "projectId": args[3], "runId": "run-9"})
+		return json.Marshal(map[string]any{"threadId": cmp.Or(f.startID, "thr-new"), "projectId": args[3], "runId": "run-9"})
 	}
 	return nil, errors.New("t3: unexpected command " + joined)
 }
@@ -408,6 +410,65 @@ func TestT3CodeMCPEndpointOnlyForAPlainLoopbackOrigin(t *testing.T) {
 	}
 }
 
+// A thread T3 Code launched for an MCP caller, every `t3 thread start` among them, has the id "mcp:<uuid>", and ":" is
+// not a session id's: its session id has "_" for it and a hash of the id after, so it is started, listed and sent to
+// like any other, and two thread ids never share a session id.
+func TestT3CodeThreadsLaunchedForMCPCallers(t *testing.T) {
+	for id, want := range map[string]string{
+		"thr-1":                                "t3code-thr-1",
+		"5c62a1e0-1f2b-4c3d-8e9f-0a1b2c3d4e5f": "t3code-5c62a1e0-1f2b-4c3d-8e9f-0a1b2c3d4e5f", // unchanged where valid
+		"":                                     "",
+	} {
+		if got := t3codeSessionID(id); got != want {
+			t.Errorf("%q: %q, want %q", id, got, want)
+		}
+	}
+	const launched = "mcp:9a8b7c6d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"
+	sid := t3codeSessionID(launched)
+	if !strings.HasPrefix(sid, "t3code-mcp_9a8b7c6d-") || !runtimeIDRe.MatchString(sid) || sid == t3codeSessionID("mcp_9a8b7c6d-1e2f-4a3b-8c4d-5e6f7a8b9c0d") {
+		t.Fatalf("session id of %q = %q", launched, sid)
+	}
+
+	f := newFakeT3Code(t)
+	f.startID = launched
+	useFakeT3Code(t, f)
+	n, _ := runtimeNode(t)
+	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
+	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
+	raw, err := nodeCall(t, n, "session.start", map[string]any{"cwd": "/code/demo", "prompt": "Hello T3"})
+	if err != nil {
+		t.Fatalf("a start T3 Code launches as %q: %v", launched, err)
+	}
+	var started struct {
+		Session proto.Session `json:"session"`
+	}
+	_ = json.Unmarshal(raw, &started)
+	if started.Session.SessionID != sid {
+		t.Fatalf("started = %q, want %q", started.Session.SessionID, sid)
+	}
+	f.mu.Lock()
+	f.threads = append(t3codeFakeThreads(), map[string]any{"threadId": launched, "projectId": "proj-1", "title": "Hello T3",
+		"status": "running", "providerInstanceId": "codex", "model": "gpt-5", "runtimeMode": "full-access",
+		"interactionMode": "default", "itemCount": 1, "updatedAt": "2026-11-20T11:00:00.000Z"})
+	calls := f.listCalls
+	f.mu.Unlock()
+	waitFor(t, "two refreshes", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.listCalls >= calls+2 })
+	if s := listed(t, n)[sid]; s.Title != "Hello T3" || s.Agent != "codex" {
+		t.Fatalf("the launched thread listed as %+v", s)
+	}
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "and the tests"}); err != nil {
+		t.Fatalf("a message to it: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sends) != 1 || f.sends[0] != launched+" and the tests" {
+		t.Errorf("sends = %q", f.sends)
+	}
+}
+
 func TestT3CodeMappings(t *testing.T) {
 	for in, want := range map[[2]string]string{
 		{"approval-required", "default"}: "default",
@@ -451,8 +512,11 @@ func TestT3CodeMappings(t *testing.T) {
 			t.Errorf("t3codeStatus(%q, %d, %v) = %q, want %q", c.status, c.items, c.pending, got, c.want)
 		}
 	}
-	if t3codeSessionID("") != "" || t3codeSessionID("bad id") != "" || t3codeSessionID("thr_1") != "t3code-thr_1" {
+	if t3codeSessionID("") != "" || t3codeSessionID("thr_1") != "t3code-thr_1" || t3codeSessionID(strings.Repeat("x", 130)) != "" {
 		t.Error("t3codeSessionID")
+	}
+	if sid := t3codeSessionID("odd id"); !strings.HasPrefix(sid, "t3code-odd_id-") || !runtimeIDRe.MatchString(sid) {
+		t.Errorf("t3codeSessionID(%q) = %q", "odd id", sid)
 	}
 }
 

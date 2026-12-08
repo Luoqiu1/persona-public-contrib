@@ -66,7 +66,7 @@ export function validAbsoluteFolder(path: string | undefined): string {
 }
 
 /** Whether a candidate folder is usable as an automatic project default (absolute and not a Codex scratch dir). */
-export function usableProjectFolder(path: string | undefined): string {
+function usableProjectFolder(path: string | undefined): string {
   const valid = validAbsoluteFolder(path);
   return valid && !isCodexChatFolder(valid) ? valid : "";
 }

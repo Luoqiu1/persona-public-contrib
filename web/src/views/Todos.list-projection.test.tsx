@@ -358,7 +358,7 @@ it("refreshes the open detail if the revision probe skips the list read", async 
 it("waits for the full row before handing over and sends notes beyond the preview", async () => {
   const pending = deferred();
   holdDetail = pending.promise;
-  await show(<HandoverDialog open todo={row} machines={[machine]} initialMachine={machine.id} onClose={() => {}} />);
+  await show(<HandoverDialog open todo={row} machines={[machine]} onClose={() => {}} />);
   const send = button(t("todos.launch_and_hand"));
   expect(send.disabled).toBe(true);
   expect(getCalls(detailURL)).toHaveLength(1);
@@ -374,7 +374,7 @@ it("waits for the full row before handing over and sends notes beyond the previe
 
 it("hands a full list row with empty notes to an agent while the detail refresh is pending", async () => {
   holdDetail = deferred().promise;
-  await show(<HandoverDialog open todo={{ ...full, notes: "", notes_preview: undefined }} machines={[machine]} initialMachine={machine.id} onClose={() => {}} />);
+  await show(<HandoverDialog open todo={{ ...full, notes: "", notes_preview: undefined }} machines={[machine]} onClose={() => {}} />);
   const send = button(t("todos.launch_and_hand"));
   expect(getCalls(detailURL)).toHaveLength(1);
   expect(send.disabled).toBe(false);

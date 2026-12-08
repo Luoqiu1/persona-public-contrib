@@ -6,6 +6,7 @@ import { directionLabel, useDirectionNames } from "../../../lib/direction-names"
 import { mainConversationMachine } from "../../../lib/feed-cache";
 import { activityOf, sessionCan, uuid } from "../../../lib/format";
 import { openFromPage } from "../../../lib/handoff";
+import { matches } from "../../../lib/launcher-models";
 import { openNewAgent } from "../../../lib/new-agent";
 import { adoptConversation, askPersonaOf, entryReason, outboxEntry, queueToSession } from "../../../lib/outbox";
 import { composing } from "../../../lib/send-history";
@@ -20,9 +21,15 @@ import { useMedia } from "../../../lib/viewport";
 import { Button, cx, Dialog, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { SHEET_QUERY } from "../../../ui/overlay";
+import { SearchField } from "../../../ui/SearchField";
 import { StatusMark } from "../../../ui/StatusMark";
 import { todoWithDetail, useTodoDetail } from "../todo-reads";
 import { spaceLabel } from "../../../lib/space-name";
+
+const agentKey = (s: Pick<Session, "machine_id" | "session_id">) => `${s.machine_id}/${s.session_id}`;
+
+/** An Existing agent row's name: its title, else its folder. */
+const agentTitle = (s: Session) => s.title || s.cwd || t("todos.unnamed");
 
 type PersonaTarget =
   | { key: "main"; kind: "main"; label: string; session?: Session; machineId?: string }
@@ -147,10 +154,8 @@ export function HandoverDialog({
   }, [assistant, directionNames]);
   const [selectedPersonaKey, setSelectedPersonaKey] = useState("main");
 
-  // For "new" and "existing": the computers that can take it now
+  // For "existing" (New agent's computer is New Agent's own choice):
   const onlineMachines = useMemo(() => machines.filter((m) => m.online), [machines]);
-
-  // For "existing":
   const { sessions: allSessions } = useFullAgentSessions(open);
   const eligibleSessions = useMemo(() => {
     const online = new Set(onlineMachines.map((m) => m.id));
@@ -161,6 +166,16 @@ export function HandoverDialog({
       || a.machine_id.localeCompare(b.machine_id) || a.session_id.localeCompare(b.session_id));
   }, [allSessions, onlineMachines, todo.agents]);
   const [selectedKey, setSelectedKey] = useState("");
+  // The words typed above the rows: every word (any case) in the row's name, workspace, computer or folder, as the meeting's
+  // hand-off dialog finds its Agents. Local, so a few hundred live sessions narrow as they are typed.
+  const [query, setQuery] = useState("");
+  const visibleSessions = useMemo(() => {
+    if (!query.trim()) return eligibleSessions;
+    const names = new Map(machines.map((m) => [m.id, m.name]));
+    return eligibleSessions.filter((s) => matches([agentTitle(s), spaceLabel(s), names.get(s.machine_id), s.machine_id, s.cwd], query));
+  }, [eligibleSessions, machines, query]);
+  // what Send hands it to: only a row in sight
+  const chosenSession = visibleSessions.find((s) => agentKey(s) === selectedKey);
 
   // The form starts over when the dialog opens. While it is open the lists change with every push of a session or a
   // machine: what is typed stays, and the picked agent changes only once it is gone from its list.
@@ -171,14 +186,19 @@ export function HandoverDialog({
     if (!open) return;
     if (opening) {
       setPrompt("");
+      setQuery("");
       setTab(assistant ? "persona" : "new");
     }
-    const first = eligibleSessions[0];
-    setSelectedKey((key) => opening || !eligibleSessions.some((s) => `${s.machine_id}/${s.session_id}` === key)
-      ? first ? `${first.machine_id}/${first.session_id}` : ""
-      : key);
+    // Opening shows every agent, whatever was typed the last time. Words that hide the pick move it to the first match; words
+    // that match nothing keep it for when they are cleared, and Send waits for a row in sight.
+    const shown = opening ? eligibleSessions : visibleSessions;
+    setSelectedKey((key) => {
+      if (!opening && shown.some((s) => agentKey(s) === key)) return key;
+      if (!opening && shown.length === 0 && eligibleSessions.some((s) => agentKey(s) === key)) return key;
+      return shown[0] ? agentKey(shown[0]) : "";
+    });
     setSelectedPersonaKey((key) => opening || !personaTargets.some((target) => target.key === key) ? "main" : key);
-  }, [open, onlineMachines, eligibleSessions, personaTargets, assistant]);
+  }, [open, onlineMachines, eligibleSessions, visibleSessions, personaTargets, assistant]);
 
   const previewTodo = todoWithDetail(todo, detail);
   const readyTodo = todo.notes !== undefined || (detail.data && !detail.loading && detail.error == null) ? previewTodo : undefined;
@@ -221,7 +241,7 @@ export function HandoverDialog({
 
   const submitExisting = async () => {
     const gen = sessionGenRef.current;
-    const s = eligibleSessions.find((x) => `${x.machine_id}/${x.session_id}` === selectedKey);
+    const s = chosenSession;
     if (!readyTodo || !s || inFlightGenRef.current === gen) return;
     const owner = credentialOwner();
     inFlightGenRef.current = gen;
@@ -343,7 +363,7 @@ export function HandoverDialog({
         <Button
           tone="accent"
           onClick={submitExisting}
-          disabled={!readyTodo || !selectedKey || busy || eligibleSessions.length === 0}
+          disabled={!readyTodo || !chosenSession || busy}
           busy={busy}
         >
           {t("todos.send_and_hand")}
@@ -365,15 +385,16 @@ export function HandoverDialog({
     e.currentTarget.querySelector<HTMLElement>(`[data-persona-choice="${i}"]`)?.focus();
   };
 
-  // The arrows move the pick through the Existing agent rows, and the focus with it, round from the last to the first.
+  // The arrows move the pick through the Existing agent rows in sight, and the focus with it, round from the last to the first.
   const pickByArrow = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
     if (!step) return;
     e.preventDefault();
-    const n = eligibleSessions.length;
-    const at = eligibleSessions.findIndex((s) => `${s.machine_id}/${s.session_id}` === selectedKey);
+    const n = visibleSessions.length;
+    if (n === 0) return;
+    const at = visibleSessions.findIndex((s) => agentKey(s) === selectedKey);
     const i = at < 0 ? (step > 0 ? 0 : n - 1) : (at + step + n) % n;
-    setSelectedKey(`${eligibleSessions[i].machine_id}/${eligibleSessions[i].session_id}`);
+    setSelectedKey(agentKey(visibleSessions[i]));
     e.currentTarget.querySelector<HTMLElement>(`[data-choice="${i}"]`)?.focus();
   };
 
@@ -473,13 +494,27 @@ export function HandoverDialog({
         {tab === "existing" && (
           <div>
             <label id={pickLabel} className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.pick_agent")}</label>
+            {/* The words go first, so a long list narrows before it is scrolled; focused on a wide screen, where the tab was
+                chosen to find an agent, not on a phone, whose keyboard would cover the rows. */}
+            {eligibleSessions.length > 0 && (
+              <SearchField
+                value={query}
+                onChange={setQuery}
+                placeholder={t("todos.search_agents")}
+                tone="inset"
+                className="mb-2"
+                autoFocus={!phone}
+              />
+            )}
             {eligibleSessions.length === 0 ? (
               <div className="py-6 text-center text-[12.5px] text-ink-3">{t("todos.no_live_agents")}</div>
+            ) : visibleSessions.length === 0 ? (
+              <p role="status" className="rounded-control border border-line py-6 text-center text-tree-row text-ink-3">{t("todos.no_matching_agents")}</p>
             ) : (
               // one radio group: Tab reaches the picked agent, the arrows move the pick
               <div role="radiogroup" aria-labelledby={pickLabel} onKeyDown={pickByArrow} className="max-h-44 overflow-y-auto rounded-control border border-line p-1">
-                {eligibleSessions.map((s, i) => {
-                  const key = `${s.machine_id}/${s.session_id}`;
+                {visibleSessions.map((s, i) => {
+                  const key = agentKey(s);
                   const isSel = key === selectedKey;
                   const st = activityOf(s);
                   return (
@@ -502,7 +537,7 @@ export function HandoverDialog({
                       <span className="block min-w-0">
                         <span className="flex min-w-0 items-center gap-2">
                           <StatusMark state={st} size="sm" />
-                          <span className="truncate font-medium">{s.title || s.cwd || t("todos.unnamed")}</span>
+                          <span className="truncate font-medium">{agentTitle(s)}</span>
                           <span className={cx("text-[11px]", isSel ? "text-surface" : "text-ink-3")}>
                             {spaceLabel(s) || s.machine_id}
                           </span>

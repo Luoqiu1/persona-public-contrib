@@ -153,6 +153,12 @@ func TestEveryEngineHostStartsAndRoundTrips(t *testing.T) {
 			if wire.Host != host {
 				t.Fatalf("host = %q, want %q", wire.Host, host)
 			}
+			// Hub-side starts build a fresh params map, so the host must come from the resolved launch.
+			params := map[string]any{}
+			wire.ApplyToParams(params, true)
+			if params["host"] != host {
+				t.Fatalf("session.start host = %v, want %q", params["host"], host)
+			}
 		})
 	}
 	if code := domaintest.Fails(t, launchadapt.DraftFromHTTPSession(assistantwire.LaunchDraftInput{Machine: "alpha", Host: "no-such-engine"})); code != "invalid launch.host.invalid host" {

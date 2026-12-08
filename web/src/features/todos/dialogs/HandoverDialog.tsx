@@ -10,6 +10,8 @@ import { openFromPage } from "../../../lib/handoff";
 import { initialLauncher, launcherBlock, usableFirst } from "../../../lib/launcher-health";
 import { defaultLabel, inlineTextStart, machineLaunchers, type LauncherDefault } from "../../../lib/launcher-models";
 import { launchAgent } from "../../../lib/new-agent";
+import { validAbsoluteFolder } from "../../../lib/new-agent-start";
+import type { RecentFolder } from "../../../lib/folder-picker";
 import { adoptConversation, askPersonaOf, entryReason, outboxEntry, queueToSession } from "../../../lib/outbox";
 import { providerLabel } from "../../../lib/provider-names";
 import { navigate } from "../../../lib/router";
@@ -28,6 +30,7 @@ import { SHEET_QUERY } from "../../../ui/overlay";
 import { StatusMark } from "../../../ui/StatusMark";
 import { settingsHref } from "../../../lib/settings-href";
 import { todoWithDetail, useTodoDetail } from "../todo-reads";
+import { folderLabels, handoverFolders } from "./handover-folder";
 import { spaceLabel } from "../../../lib/space-name";
 
 type PersonaTarget =
@@ -103,6 +106,7 @@ export function HandoverDialog({
   }, [open, todo.id, todo.manager]);
   const phone = useMedia(SHEET_QUERY);
   const pickLabel = useId();
+  const folderId = useId();
   const personaPickLabel = useId();
 
   // For "persona": Main chat (default) + pinned Direction leader conversations.
@@ -158,7 +162,10 @@ export function HandoverDialog({
   const onlineMachines = useMemo(() => machines.filter((m) => m.online), [machines]);
   const [mid, setMid] = useState(initialMachine);
   const machine = onlineMachines.find((m) => m.id === mid);
-  const [cwd, setCwd] = useState("");
+  // The folder typed or picked for a computer; until then the computer's default (`handoverFolders`, #26246), which follows
+  // the computer picked and its recent folders as they are read.
+  const [typedCwd, setTypedCwd] = useState<{ mid: string; value: string } | null>(null);
+  const [recentDirs, setRecentDirs] = useState<{ mid: string; recent: RecentFolder[] } | null>(null);
   const [launchers, setLaunchers] = useState<Launcher[]>([]);
   const [launchersOf, setLaunchersOf] = useState("");
   // What Model settings › Agents runs on this computer, as the hub says (null: no launcher default); undefined until the list
@@ -179,6 +186,17 @@ export function HandoverDialog({
   }, [allSessions, onlineMachines, todo.agents]);
   const [selectedKey, setSelectedKey] = useState("");
 
+  const folders = useMemo(() => handoverFolders({
+    machineId: mid,
+    agents: todo.agents,
+    saved: open && mid ? localStorage.getItem(`new.cwd.${mid}`) ?? "" : "",
+    sessions: allSessions,
+    recent: recentDirs?.mid === mid ? recentDirs.recent : undefined,
+    home: machine?.home,
+  }), [open, mid, todo.agents, allSessions, recentDirs, machine?.home]);
+  const cwd = typedCwd?.mid === mid ? typedCwd.value : folders.folder;
+  const folderNames = folderLabels(folders.choices);
+
   // The form starts over when the dialog opens. While it is open the lists change with every push of a session or a
   // machine: what is typed stays, and the picked agent / computer changes only once it is gone from its list.
   const wasOpen = useRef(false);
@@ -188,6 +206,7 @@ export function HandoverDialog({
     if (!open) return;
     if (opening) {
       setPrompt("");
+      setTypedCwd(null);
       setTab(assistant ? "persona" : "new");
     }
     if (!mid || !onlineMachines.some((m) => m.id === mid)) {
@@ -225,6 +244,17 @@ export function HandoverDialog({
     return () => controller.abort();
   }, [open, mid]);
 
+  // The computer's recent folders, as New agent reads them (`/dirs`): a default once its sessions name none, and choices.
+  useEffect(() => {
+    if (!open || !mid) return;
+    const controller = new AbortController();
+    api<{ recent?: RecentFolder[] }>(`/machines/${enc(mid)}/dirs?path=`, { signal: controller.signal })
+      .then((dirs) => { if (!controller.signal.aborted) setRecentDirs({ mid, recent: dirs.recent ?? [] }); })
+      // an older node, or one that cannot list: the other defaults stand
+      .catch(() => {});
+    return () => controller.abort();
+  }, [open, mid]);
+
   const previewTodo = todoWithDetail(todo, detail);
   const readyTodo = todo.notes !== undefined || (detail.data && !detail.loading && detail.error == null) ? previewTodo : undefined;
   const previewNotes = readyTodo ? readyTodo.notes : previewTodo.notes ?? todo.notes_preview;
@@ -254,9 +284,12 @@ export function HandoverDialog({
       const inline = launchersOf === JSON.stringify([mid, credentialOwner()])
         ? inlineTextStart(launchers.find((l) => l.name === (launcher || hubDefault?.provider)), currentHosts(machine).default, fullText, 0)
         : undefined;
+      const folder = cwd.trim();
+      // remembered for this computer, as a start from New agent does
+      if (validAbsoluteFolder(folder)) localStorage.setItem(`new.cwd.${mid}`, folder);
       launchAgent({
         machineId: mid,
-        cwd: cwd.trim(),
+        cwd: folder,
         launcher,
         text: fullText,
         attachments: [],
@@ -539,14 +572,46 @@ export function HandoverDialog({
             </div>
 
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.cwd_optional")}</label>
+              <label htmlFor={folderId} className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.folder")}</label>
               <input
+                id={folderId}
                 type="text"
-                placeholder={t("todos.cwd_placeholder")}
+                placeholder={t("todos.folder_placeholder")}
                 value={cwd}
-                onChange={(e) => setCwd(e.target.value)}
+                onChange={(e) => setTypedCwd({ mid, value: e.target.value })}
                 className="w-full rounded-control border border-line bg-canvas px-2.5 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
               />
+              {folders.choices.length > 0 && (
+                // recent folders, one tap each, as New agent's Recent list offers them; the pill has the Inbox's
+                // on / off chip look (InboxParts Chip), and on a touch screen the button around it is 44 px tall
+                // while the pill keeps its size
+                <div role="group" aria-label={t("todos.folder_recent")} className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                  <span className="text-submeta text-ink-3">{t("todos.folder_recent")}</span>
+                  {folders.choices.map((path, i) => {
+                    const on = path === cwd.trim();
+                    return (
+                      <button
+                        key={path}
+                        type="button"
+                        title={path}
+                        aria-label={t("todos.folder_use", { path })}
+                        aria-pressed={on}
+                        onClick={() => setTypedCwd({ mid, value: path })}
+                        className="group flex min-w-0 max-w-48 items-center rounded-control pointer-coarse:min-h-11"
+                      >
+                        <span
+                          className={cx(
+                            "block min-w-0 truncate whitespace-nowrap rounded-control px-2.5 py-1 text-label transition-colors duration-150",
+                            on ? "bg-ink font-medium text-surface" : "bg-surface text-ink-2 shadow-btn group-hover:bg-hover group-hover:text-ink",
+                          )}
+                        >
+                          {folderNames[i]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {(launchers.length > 0 || hubDefault !== undefined) && (

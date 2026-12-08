@@ -31,12 +31,15 @@ let launchers: Launcher[] = [];
 // the rest of the hub's answer: a newer hub adds `default` (what Model settings › Agents runs here)
 let extra: Record<string, unknown> = {};
 let deferLists = false;
+// the computer's recent folders, as its `/dirs` answers them (#26246)
+let dirsRecent: { path: string; name: string }[] = [];
 const pendingLists: { path: string; resolve: (body: unknown) => void }[] = [];
 const requests: { path: string; init: { method?: string; json?: Record<string, unknown> } }[] = [];
 vi.mock("../lib/api", async (orig) => ({
   ...(await orig<typeof import("../lib/api")>()),
   api: async (path: string, init = {}) => {
     requests.push({ path, init });
+    if (path.startsWith("/machines/") && path.includes("/dirs")) return { path: "/Users/me", entries: [], recent: dirsRecent };
     if (path.endsWith("/launchers")) return deferLists ? new Promise((resolve) => pendingLists.push({ path, resolve })) : { launchers, ...extra };
     if (path === "/todos/t1") return { todo };
     if (path === "/sessions") return { session: { machine_id: "mac", session_id: "synthetic-session", agent: "traex", status: "idle" } };
@@ -68,6 +71,8 @@ async function open(onClose = () => {}, targets = machines) {
 
 beforeEach(() => {
   extra = {};
+  dirsRecent = [];
+  localStorage.clear();
   deferLists = false; pendingLists.length = 0;
   requests.length = 0;
   getState().launches = {};
@@ -303,3 +308,69 @@ describe("the hand-over dialog's buttons and agent rows", () => {
     expect(requests.filter((r) => r.init.method === "POST").map((r) => r.path)).toContain("/sessions/mac/second/messages");
   });
 });
+
+describe("where a new agent starts (#26246)", () => {
+  const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === name)!;
+  const field = () => document.querySelector<HTMLInputElement>(`input[placeholder="${t("todos.folder_placeholder")}"]`)!;
+  const choices = () => [...document.querySelectorAll<HTMLButtonElement>(`[role="group"][aria-label="${t("todos.folder_recent")}"] button`)];
+  const home: Machine[] = [{ id: "mac", name: "Mac", online: true, home: "/Users/me" }, { id: "pc", name: "PC", online: true, home: "/home/me" }];
+  const started = () => requests.filter((r) => r.path === "/sessions" && r.init.method === "POST");
+  const render = async (item: typeof todo & { agents?: unknown[] }) => {
+    await act(async () => root.render(<HandoverDialog open todo={item as never} machines={home} onClose={() => {}} />));
+    await flush();
+    // the dialog opens on Persona when there is an assistant: the New agent tab
+    await act(async () => button(t("todos.tab_new")).click());
+    await flush();
+  };
+  beforeEach(() => {
+    launchers = [{ name: "claude" }];
+    getState().sessions = {};
+  });
+  afterEach(() => void (getState().sessions = {}));
+
+  it("opens on the item's own folder on this computer, with recent folders one tap away, and starts where picked", async () => {
+    dirsRecent = [{ path: "/Users/me/code/site", name: "site" }, { path: "/Users/me/code/app", name: "app" }];
+    await render({ ...todo, agents: [{ machine_id: "mac", session_id: "old", cwd: "/Users/me/code/app", linked_at: "2026-11-09T08:00:00Z", released_at: "2026-11-09T09:00:00Z" }] });
+    expect(document.querySelector(`label[for="${field().id}"]`)?.textContent).toBe(t("todos.folder"));
+    expect(field().value).toBe("/Users/me/code/app");
+    expect(choices().map((c) => [c.textContent, c.title, c.getAttribute("aria-pressed")])).toEqual([
+      ["app", "/Users/me/code/app", "true"],
+      ["site", "/Users/me/code/site", "false"],
+    ]);
+    await act(async () => choices()[1].click());
+    expect(field().value).toBe("/Users/me/code/site");
+    expect(choices().map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
+    await act(async () => button(t("todos.launch_and_hand")).click());
+    await act(async () => vi.waitFor(() => expect(started()).toHaveLength(1)));
+    expect(started()[0].init.json).toMatchObject({ machine_id: "mac", cwd: "/Users/me/code/site", todo_id: "t1" });
+    // remembered for this computer, as New agent remembers its start's folder
+    expect(localStorage.getItem("new.cwd.mac")).toBe("/Users/me/code/site");
+  });
+
+  it("follows the computer picked until a folder is typed, and starts over when opened again", async () => {
+    upsertSession({ machine_id: "pc", session_id: "s", title: "API", cwd: "/home/me/api", status: "idle", updated_at: "2026-11-09T08:00:00Z" } as Session);
+    await render(todo);
+    // nothing known on the Mac but its home
+    expect(field().value).toBe("/Users/me");
+    expect(choices()).toHaveLength(0);
+    const computer = document.querySelector<HTMLSelectElement>("select")!;
+    await act(async () => {
+      computer.value = "pc";
+      computer.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(field().value).toBe("/home/me/api");
+    // typed words stay, whatever is read later
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), "~/code/other");
+      field().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    dirsRecent = [{ path: "/home/me/later", name: "later" }];
+    await flush();
+    expect(field().value).toBe("~/code/other");
+    await act(async () => root.render(<HandoverDialog open={false} todo={todo} machines={home} onClose={() => {}} />));
+    await render(todo);
+    expect(field().value).not.toBe("~/code/other");
+  });
+});
+

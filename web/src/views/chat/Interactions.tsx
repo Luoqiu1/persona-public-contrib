@@ -883,11 +883,12 @@ export function QuestionCard({ ix, canApprove, onAnswer }: { ix: Interaction; ca
           const choice = <Choice key={o.label} on={(picked[qi] ?? []).includes(o.label)} multi={q.multi_select} label={o.label} desc={o.description} pick={picks[qi]?.length ? picks[qi].includes(o.label) : q.recommend === o.label} hint={keys.focused && i < 9 ? i + 1 : undefined} disabled={localOnly && o.action !== "defer"} onClick={() => toggle(o.label)} marker row sending={busy && singleChoiceAutoSubmit && (picked[qi] ?? []).includes(o.label)} />;
           const preview = optionPreviewText(o.preview);
           // what the option would look like, under it and outside its button: reading it, or selecting its text,
-          // never answers the card
+          // never answers the card. Keyed by the card, as the body is: this card's place may take another card
+          // (QuestionCard is keyed only for decisions), which starts folded.
           return preview ? (
             <div key={o.label} className="flex min-w-0 flex-col gap-1">
               {choice}
-              <QuestionBodyPreview key={`${ix.id}:${qi}`} text={preview} markdown={false} option />
+              <QuestionBodyPreview key={ix.id} text={preview} markdown={false} option />
             </div>
           ) : choice;
         })}

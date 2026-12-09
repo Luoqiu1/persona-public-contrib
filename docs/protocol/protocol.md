@@ -1742,7 +1742,8 @@ An option may carry `preview`: what that option would look like, drawn by the as
 question as given; the field is absent when the asker gave none, and older clients ignore it. Clients show it under
 its option as monospace plain text, keeping its lines and indentation, folded like a body when long; pressing the
 preview never answers the card. A question whose options carry a non-blank preview, like one with a body, offers no
-one-tap answer from a notification (`OneTapQuestion`): the previews are read before choosing.
+one-tap answer from a notification (`OneTapQuestion`) and is not asked by voice (`voiceAnswerable` in the voice module):
+the previews are read before choosing.
 
 ### Reviewing a session's work (#1808)
 

@@ -1011,6 +1011,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				ag := lastAgent(cur)
 				s.askAcceptanceRound(cur, ag.MachineID, ag.SessionID, reviewReply(note, checks), true)
 			}
+			// Delivered advisory (#29998): ordinary after dependents may learn the work is delivered and awaiting
+			// owner verification now; this never resolves blockers or auto-starts anything.
+			s.evaluateTodoDeliveredDependents(ctx, t.ID)
 			return fmt.Sprintf("Task %s is accepted by you and remains open awaiting the owner's verification (user_check). "+
 				"Its Agent stays available. The owner's \"Pass\" completes it; change feedback returns it to ongoing work. "+
 				"They can find it in the main conversation's Pending acceptance filter (also labeled To verify). Do not direct them to Needs you, the Inbox or Overview for this acceptance. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deliveryNote + deferredScopeAdvisory, nil
@@ -1592,9 +1595,6 @@ func (s *Service) afterReviewClose(ctx context.Context, before Todo, row db.Todo
 			}
 		}
 		s.onTodoWorkspaceReleased(ctx, before, accepted)
-		if accepted && row.DoneAt != nil {
-			s.evaluateTodoAfterDependents(ctx, id)
-		}
 		if s.supervisedTaskRecoveryEnabled(ctx) {
 			if recErr := s.ResetSupervisedTaskRecovery(ctx, id); recErr != nil {
 				s.logf("task %s: reset restart recovery: %v", id, recErr)
@@ -1606,6 +1606,7 @@ func (s *Service) afterReviewClose(ctx context.Context, before Todo, row db.Todo
 		}
 	}
 	if row.DoneAt != nil && (before.DoneAt == nil || before.failedStart()) {
+		s.evaluateTodoAfterDependents(ctx, id)
 		s.evaluateParentCloseoutForChild(ctx, id)
 	}
 }

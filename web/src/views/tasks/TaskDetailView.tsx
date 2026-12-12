@@ -1630,12 +1630,14 @@ export function TaskDetailView({
   // Beside the session pane (#30043): the detail and the selected task's session, with the page's pane toggles. A task
   // still loading keeps the panes where they were, so selecting another task does not make them jump.
   const detailPaneId = `task-detail-pane-${taskId}`;
+  const sessionPaneId = `task-session-pane-${taskId}`;
   const withPanes = (detailNode: ReactNode) => {
     if (!panes?.available) return detailNode;
     return (
       <TaskPanes
         panes={panes}
         detailId={detailPaneId}
+        sessionId={sessionPaneId}
         detail={detailNode}
         session={
           <TaskSessionPane
@@ -2038,6 +2040,7 @@ export function TaskDetailView({
                 folded={!panes.session}
                 onToggle={() => setTaskSessionFolded(panes.session)}
                 dot={paneDot}
+                controls={sessionPaneId}
               />
             )}
           </div>

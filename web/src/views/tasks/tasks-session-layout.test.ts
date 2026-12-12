@@ -111,6 +111,19 @@ describe("the stored choices", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: TASKS_DETAIL_FOLDED_KEY }));
     expect(taskPanePrefs().detailFolded).toBe(true);
   });
+
+  it("ignores bad values stored in localStorage", () => {
+    for (const bad of ["abc", "-100", "0", "Infinity", ""]) {
+      localStorage.setItem(TASKS_SESSION_WIDTH_KEY, bad);
+      localStorage.setItem(TASKS_DETAIL_FOLDED_KEY, "true");
+      localStorage.setItem(TASKS_SESSION_FOLDED_KEY, "yes");
+      resetTaskPanesForTest();
+      expect(taskPanePrefs()).toEqual({ detailFolded: false, sessionFolded: false, sessionWidth: TASKS_SESSION_DEFAULT });
+    }
+    localStorage.setItem(TASKS_SESSION_WIDTH_KEY, "120");
+    resetTaskPanesForTest();
+    expect(taskPanePrefs().sessionWidth).toBe(TASKS_SESSION_MIN);
+  });
 });
 
 describe("the Agent picked for a task", () => {

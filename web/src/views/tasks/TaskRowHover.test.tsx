@@ -153,4 +153,30 @@ describe("the task row hover card", () => {
     await dwell();
     expect(card()).toBeNull();
   });
+
+  it("does not fetch when sweeping quickly across rows without dwelling", async () => {
+    render();
+    for (let i = 0; i < 10; i++) {
+      enter(row(i % 2 === 0 ? "with" : "without"));
+      await act(async () => { vi.advanceTimersByTime(100); });
+      leave(row(i % 2 === 0 ? "with" : "without"));
+    }
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    expect(card()).toBeNull();
+  });
+
+  it("picks up newly linked agents after the short negative-cache window expires", async () => {
+    render();
+    enter(row("without"));
+    await dwell();
+    expect(card()).toBeNull();
+    leave(row("without"));
+
+    agentsByTask.todo_b = [{ machine_id: "studio", session_id: "s1", linked_at: AT }];
+    clearTaskCache();
+    await act(async () => { vi.advanceTimersByTime(11_000); });
+    enter(row("without"));
+    await dwell();
+    expect(card()).not.toBeNull();
+  });
 });

@@ -1039,7 +1039,6 @@ export function TaskWorkspaceBoard({
           <div className="flex min-w-0 items-center gap-1.5">
             <TaskStatusIndicator bucket={task.bucket} />
             <span
-              title={task.title}
               data-testid="tw-task-title"
               className={cx(
                 "min-w-0 flex-1 truncate text-tree-row",
@@ -1253,7 +1252,6 @@ export function TaskWorkspaceBoard({
                       aria-hidden
                     />
                     <span
-                      title={title}
                       data-testid="tw-task-title"
                       className={cx(
                         "min-w-0 flex-1 truncate text-tree-row",

@@ -6,8 +6,9 @@
 // once, its detail alone. Nothing here opens the session, so a hover never counts as having seen it.
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { getCachedTaskDetail, readTaskDetail } from "../../features/tasks";
+import { getCachedTaskDetail, readTaskDetail, setCachedTaskDetail } from "../../features/tasks";
 import { t } from "../../i18n";
+import { onCredentialChange } from "../../lib/api";
 import { sessionHarnessLabel } from "../../lib/agent-chatlist-filter";
 import { sessionPreview } from "../../lib/format";
 import { executionMachineId, machineWithHub } from "../../lib/mesh";
@@ -40,8 +41,18 @@ const listeners = new Set<() => void>();
 let open: Hover | null = null;
 let anchor: HTMLElement | null = null;
 let stop: (() => void) | undefined;
-// a task's Agents read for a card, so resting on its row again does not read it again (this page visit)
-const read = new Map<string, Promise<Linked | null>>();
+// short-lived negative cache for tasks with no Agents yet, cleared on credential change or host unmount
+const emptyReadAt = new Map<string, number>();
+const EMPTY_CACHE_MS = 10_000;
+
+let credentialOwnerSeen: string | undefined;
+onCredentialChange((owner) => {
+  if (credentialOwnerSeen !== undefined && credentialOwnerSeen !== owner) {
+    emptyReadAt.clear();
+    dismissTaskRowHover();
+  }
+  credentialOwnerSeen = owner;
+});
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -102,23 +113,30 @@ export function taskRowHover(target: TaskRowHoverTarget) {
 /** The page's one card; mounted once by the Tasks page. */
 export function TaskRowHoverHost() {
   const hover = useSyncExternalStore(subscribe, snapshot, () => null);
-  useEffect(() => dismissTaskRowHover, []);
+  useEffect(() => () => {
+    emptyReadAt.clear();
+    dismissTaskRowHover();
+  }, []);
   return hover ? <TaskRowHoverCard key={`${hover.target.manager ?? ""}/${hover.target.id}`} hover={hover} /> : null;
 }
 
-function readLinked(target: TaskRowHoverTarget): Promise<Linked | null> {
+function readLinked(target: TaskRowHoverTarget, signal: AbortSignal): Promise<Linked | null> {
   const key = `${target.manager ?? ""}\u0000${target.id}`;
-  let pending = read.get(key);
-  if (!pending) {
-    pending = readTaskDetail(target.id, { manager: target.manager, dedupe: true })
-      .then((d) => ({ agents: d.task.agents, done_at: d.task.done_at }))
-      .catch(() => {
-        read.delete(key);
-        return null;
-      });
-    read.set(key, pending);
+  const seenEmpty = emptyReadAt.get(key);
+  if (seenEmpty !== undefined && Date.now() - seenEmpty < EMPTY_CACHE_MS) {
+    return Promise.resolve({ agents: [] });
   }
-  return pending;
+  return readTaskDetail(target.id, { manager: target.manager, dedupe: true, signal })
+    .then((d) => {
+      if (d.task.agents.length === 0) {
+        emptyReadAt.set(key, Date.now());
+      } else {
+        emptyReadAt.delete(key);
+        setCachedTaskDetail(target.manager, target.id, d);
+      }
+      return { agents: d.task.agents, done_at: d.task.done_at };
+    })
+    .catch(() => null);
 }
 
 /** The task's linked Agents as the page has them: its detail read before, else its to-do row; else none known yet. */
@@ -140,11 +158,13 @@ function TaskRowHoverCard({ hover: { row, target } }: { hover: Hover }) {
   useEffect(() => {
     if (known) return;
     let live = true;
-    void readLinked(target).then((linked) => {
+    const controller = new AbortController();
+    void readLinked(target, controller.signal).then((linked) => {
       if (live) setFetched(linked);
     });
     return () => {
       live = false;
+      controller.abort();
     };
   }, [known, target]);
   const linked = known ?? fetched ?? undefined;

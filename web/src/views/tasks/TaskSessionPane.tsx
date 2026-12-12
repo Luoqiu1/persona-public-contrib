@@ -52,7 +52,7 @@ export interface TaskSessionPaneProps {
 }
 
 /** The detail and session panes right of the tree, with the drag handle between them while both are open. */
-export function TaskPanes({ panes, detailId, detail, session }: { panes: TaskPaneLayout; detailId: string; detail: ReactNode; session: ReactNode }) {
+export function TaskPanes({ panes, detailId, sessionId, detail, session }: { panes: TaskPaneLayout; detailId: string; sessionId: string; detail: ReactNode; session: ReactNode }) {
   const both = panes.detail && panes.session;
   // The handle reads the detail's width (it sits on the detail's right edge, as the tree's does) while the page keeps
   // the session pane's: a window resized gives or takes room from the detail, the session pane keeps its width.
@@ -78,6 +78,7 @@ export function TaskPanes({ panes, detailId, detail, session }: { panes: TaskPan
       )}
       {panes.session && (
         <section
+          id={sessionId}
           className="tasks-panes-session"
           data-testid="tasks-session-pane"
           data-full={panes.detail ? "false" : "true"}
@@ -156,7 +157,17 @@ export function TaskSessionPane({ panes, task, agent, detailId, railCollapsed, o
 function NoAgentBody({ task, onHandOver, onOpenTask }: { task: { id: string; manager?: string }; onHandOver?: () => void; onOpenTask: (id: string, manager?: string) => void }) {
   const todos = useStore((s) => s.todos);
   const lookup = useTaskLookup();
-  const subtasks = useMemo(() => todos.filter((x) => x.id !== task.id && x.part_of?.trim() === task.id && !isCancelled(x)), [todos, task.id]);
+  const subtasks = useMemo(
+    () =>
+      todos.filter(
+        (x) =>
+          x.id !== task.id &&
+          x.part_of?.trim() === task.id &&
+          !isCancelled(x) &&
+          (!task.manager || !x.manager || x.manager === task.manager),
+      ),
+    [todos, task.id, task.manager],
+  );
   const sorted = useMemo(() => sortSubtasks(subtasks, lookup), [subtasks, lookup]);
   if (sorted.length > 0) {
     return (

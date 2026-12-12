@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A T3 thread's queued messages (docs/integrations/engines.md "T3 Code", #30129). A message sent to a busy thread waits
@@ -193,6 +195,9 @@ func (b *t3codeBridge) queuedRuns(ctx context.Context, threadID string) (map[str
 	if b.stateDB == "" {
 		return nil, errors.New("T3 Code's state database is not known")
 	}
+	if strings.ContainsRune(threadID, 0) {
+		return nil, errors.New("invalid thread id")
+	}
 	var rows []t3codeQueuedRun
 	q := fmt.Sprintf(t3codeQueuedRunsQuery, "'"+strings.ReplaceAll(threadID, "'", "''")+"'")
 	if err := querySQLite(ctx, b.stateDB, q, &rows); err != nil {
@@ -255,21 +260,61 @@ func t3codeSendNowRefusal(threadID string, err error, logf func(string, ...any))
 	return err
 }
 
-// onThread runs do with the bridge's own session where threadID's mode is within its ceiling, else with a full-access
-// session signed in for it (what names it) and revoked after: one session for every call do makes.
+// onThread runs do with the bridge's own session where threadID's mode is within its ceiling, falling back to a
+// full-access session when T3 Code refuses it as above the ceiling (the thread's mode changed since the last refresh),
+// or directly with a full-access session otherwise: one session for every call do makes.
 func (b *t3codeBridge) onThread(ctx context.Context, threadID, what string, do func(m *t3codeMCP) error) error {
 	b.mu.Lock()
 	mode := b.threads[threadID].RuntimeMode
 	b.mu.Unlock()
 	if t3codeWithinCeiling(mode) {
-		return do(b.mcp)
+		err := do(b.mcp)
+		if !t3codeEscalationDenied(err) {
+			return err
+		}
 	}
 	return b.withFullAccess(ctx, what, do)
+}
+
+// lockThread returns a per-thread mutex so sendNow, send and interrupt do not interleave on the same thread.
+func (b *t3codeBridge) lockThread(threadID string) *sync.Mutex {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.threadLocks == nil {
+		b.threadLocks = map[string]*sync.Mutex{}
+	}
+	m := b.threadLocks[threadID]
+	if m == nil {
+		m = &sync.Mutex{}
+		b.threadLocks[threadID] = m
+	}
+	return m
+}
+
+// t3codeSendNowInDoubt marks a send-now that left T3 Code's queue in an uncertain state (maps to HTTP 409 /
+// rpc-errors.in_doubt on the hub, matching queue.go and codex_queue_sendnow.go).
+func t3codeSendNowInDoubt(msg string) error {
+	return &rpc.Error{Code: "send_now_in_doubt", Message: msg, Data: json.RawMessage(`{"delivered":"unknown"}`)}
+}
+
+// t3codeNotQueuedErr reports whether err is T3 Code explicitly refusing a cancel because the run is already no longer
+// queued (started or removed in T3 Code), as opposed to a transport, timeout or access failure.
+func t3codeNotQueuedErr(err error) bool {
+	var te *t3codeToolError
+	if !errors.As(err, &te) {
+		return false
+	}
+	lower := strings.ToLower(te.Message)
+	return strings.Contains(lower, "not queued") || strings.Contains(lower, "no longer queued")
 }
 
 // sendNow sends threadID's queued messages now (see above). It answers {sent: true}, or refuses: nothing_queued, a held
 // queue it cannot move, a thread it may not act in.
 func (b *t3codeBridge) sendNow(ctx context.Context, threadID string) (any, error) {
+	lock := b.lockThread(threadID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	sent := map[string]any{"sent": true}
 	queue, err := b.listQueue(ctx, b.mcp, threadID)
 	if err != nil {
@@ -311,6 +356,7 @@ func (b *t3codeBridge) sendNow(ctx context.Context, threadID string) (any, error
 	}
 	moved := 0
 	err = b.onThread(ctx, threadID, "send-now", func(m *t3codeMCP) error {
+		moved = 0
 		for _, q := range queue {
 			if err := m.call(ctx, "t3_queue", map[string]any{"action": "cancel", "threadId": threadID, "queuedRunId": q.RunID}, nil); err != nil {
 				return err
@@ -322,16 +368,27 @@ func (b *t3codeBridge) sendNow(ctx context.Context, threadID string) (any, error
 	if err != nil && moved == 0 {
 		return nil, t3codeSendNowRefusal(threadID, err, b.logf)
 	}
-	if err != nil { // the rest are no longer queued (started, or taken out in T3 Code): the ones taken out go on
+	if err != nil {
 		b.logf("t3code bridge: taking queued message %d of %d out of thread %s: %v", moved+1, len(queue), threadID, err)
-	}
-	for i, text := range texts[:moved] {
-		if _, err := b.send(ctx, threadID, text, nil, false); err != nil {
-			return nil, uncertain(fmt.Errorf("%d of %d queued messages were taken out of T3 Code's queue and not sent again: %w",
-				moved-i, moved, err))
+		if !t3codeNotQueuedErr(err) {
+			// A transport/timeout failure mid-cancel may have left later held runs in the queue; re-sending behind
+			// them would reorder messages and still stay held. Leave delivery uncertain so the user checks T3 Code.
+			return nil, t3codeSendNowInDoubt(fmt.Sprintf("%d of %d queued messages were taken out of T3 Code's queue before cancelling the rest failed: %v",
+				moved, len(queue), err))
 		}
 	}
-	if running { // they wait behind the running turn: end it, so they go now
+	firstQueued := false
+	for i, text := range texts[:moved] {
+		q, err := b.send(ctx, threadID, text, nil, false)
+		if err != nil {
+			return nil, t3codeSendNowInDoubt(fmt.Sprintf("re-sending queued message %d of %d after taking it out of T3 Code's queue failed: %v",
+				i+1, moved, err))
+		}
+		if i == 0 {
+			firstQueued = q
+		}
+	}
+	if firstQueued { // the first re-sent message queued behind an active turn: interrupt it without stop so they go now
 		if _, err := b.interruptTurn(ctx, threadID); err != nil {
 			return nil, err
 		}
@@ -347,8 +404,7 @@ func (b *t3codeBridge) movable(ctx context.Context, threadID string, queue []t3c
 	texts := make([]string, 0, len(queue))
 	for _, q := range queue {
 		r, ok := runs[q.RunID]
-		if !ok || r.Attachments > 0 || r.Context > 0 || r.Other != 0 || t3codeAttachmentOnlyText(q.Text) ||
-			strings.Contains(q.Text, "](t3-context:") {
+		if !ok || r.Attachments > 0 || r.Context > 0 || r.Other != 0 || t3codeAttachmentOnlyText(q.Text) {
 			return nil, unmovable
 		}
 		text := q.Text
@@ -363,7 +419,7 @@ func (b *t3codeBridge) movable(ctx context.Context, threadID string, queue []t3c
 			}
 			text = whole.Text
 		}
-		if strings.TrimSpace(text) == "" {
+		if strings.TrimSpace(text) == "" || t3codeAttachmentOnlyText(text) || strings.Contains(text, "](t3-context:") {
 			return nil, unmovable
 		}
 		texts = append(texts, text)

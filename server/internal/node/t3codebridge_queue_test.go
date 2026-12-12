@@ -76,6 +76,10 @@ func (f *fakeT3Code) queueTool(w http.ResponseWriter, id json.RawMessage, args m
 			writeT3Failure(w, id, "orchestration_error", "The run is no longer queued.")
 			return
 		}
+		if f.failCancelRun != "" && run == f.failCancelRun {
+			writeT3Failure(w, id, "internal_error", "temporary backend error")
+			return
+		}
 		f.queue[tid] = slices.Delete(slices.Clone(queue), at, at+1)
 		f.queueOps = append(f.queueOps, fmt.Sprintf("cancel %s %s %s", map[bool]string{true: "full", false: "mcp"}[fullAccess], tid, run))
 		writeT3Tool(w, id, map[string]any{"sequence": 1})
@@ -355,6 +359,112 @@ func TestT3CodeSendNowRefusesWhatItCannotMove(t *testing.T) {
 		_, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": "t3code-thr-1"})
 		if code, _ := refusalOf(t, err); code != "nothing_queued" || len(f.ops()) != 0 {
 			t.Errorf("refusal = %s, T3 Code got %q: want nothing_queued, nothing done", code, f.ops())
+		}
+	})
+
+	t.Run("too long for read", func(t *testing.T) {
+		f := newFakeT3Code(t)
+		f.threads = t3codeQueueThreads()
+		tooLong := strings.Repeat("x", 16001)
+		f.queue = map[string][]t3codeFakeQueued{"thr-3": {{"run-q1", tooLong}}}
+		n := startT3CodeQueue(t, f)
+		db := t3codeQueueDB(t)
+		t3codeQueuedRow(t, db, "thr-3", "run-q1", true, nil)
+		_, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": "t3code-thr-3"})
+		if code, _ := refusalOf(t, err); code != "t3code_send_now_unmovable" || len(f.ops()) != 0 {
+			t.Errorf("refusal = %s, T3 Code got %q: want t3code_send_now_unmovable, nothing moved", code, f.ops())
+		}
+	})
+
+	t.Run("context link past 1000 chars", func(t *testing.T) {
+		f := newFakeT3Code(t)
+		f.threads = t3codeQueueThreads()
+		text := strings.Repeat("a", 1050) + " [doc](t3-context://v1/file/ctx-9)"
+		f.queue = map[string][]t3codeFakeQueued{"thr-3": {{"run-q1", text}}}
+		n := startT3CodeQueue(t, f)
+		db := t3codeQueueDB(t)
+		t3codeQueuedRow(t, db, "thr-3", "run-q1", true, nil)
+		_, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": "t3code-thr-3"})
+		if code, _ := refusalOf(t, err); code != "t3code_send_now_unmovable" || len(f.ops()) != 0 {
+			t.Errorf("refusal = %s, T3 Code got %q: want t3code_send_now_unmovable, nothing moved", code, f.ops())
+		}
+	})
+
+	t.Run("access denied above ceiling", func(t *testing.T) {
+		f := newFakeT3Code(t)
+		f.threads = t3codeQueueThreads()
+		f.noPairing = true
+		f.queue = map[string][]t3codeFakeQueued{"thr-3": {{"run-q1", "first"}}}
+		n := startT3CodeQueue(t, f)
+		db := t3codeQueueDB(t)
+		t3codeQueuedRow(t, db, "thr-3", "run-q1", true, nil)
+		_, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": "t3code-thr-3"})
+		if code, _ := refusalOf(t, err); code != "t3code_send_now_access" || len(f.ops()) != 0 {
+			t.Errorf("refusal = %s, T3 Code got %q: want t3code_send_now_access, nothing moved", code, f.ops())
+		}
+	})
+}
+
+// Partial failures during a held-queue cancel or re-send return send_now_in_doubt (delivered: "unknown") rather than
+// reordering messages behind remaining held runs or claiming success.
+func TestT3CodeSendNowPartialFailuresReturnInDoubt(t *testing.T) {
+	t.Run("transient cancel failure stops before re-sending behind held tail", func(t *testing.T) {
+		f := newFakeT3Code(t)
+		f.threads = t3codeQueueThreads()
+		f.queue = map[string][]t3codeFakeQueued{"thr-3": {{"run-q1", "first"}, {"run-q2", "second"}, {"run-q3", "third"}}}
+		f.failCancelRun = "run-q2"
+		n := startT3CodeQueue(t, f)
+		db := t3codeQueueDB(t)
+		for _, run := range []string{"run-q1", "run-q2", "run-q3"} {
+			t3codeQueuedRow(t, db, "thr-3", run, true, nil)
+		}
+		_, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": "t3code-thr-3"})
+		if code, data := refusalOf(t, err); code != "send_now_in_doubt" || data["delivered"] != "unknown" {
+			t.Errorf("err = %s %v, want send_now_in_doubt with delivered=unknown", code, data)
+		}
+		want := []string{"cancel full thr-3 run-q1"}
+		if !slices.Equal(f.ops(), want) {
+			t.Errorf("T3 Code got %q, want %q (must not re-send behind remaining held runs)", f.ops(), want)
+		}
+	})
+
+	t.Run("re-send failure returns send_now_in_doubt", func(t *testing.T) {
+		f := newFakeT3Code(t)
+		f.threads = t3codeQueueThreads()
+		f.queue = map[string][]t3codeFakeQueued{"thr-3": {{"run-q1", "first"}, {"run-q2", "second"}}}
+		f.failSendSubstr = "second"
+		n := startT3CodeQueue(t, f)
+		db := t3codeQueueDB(t)
+		t3codeQueuedRow(t, db, "thr-3", "run-q1", true, nil)
+		t3codeQueuedRow(t, db, "thr-3", "run-q2", true, nil)
+		_, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": "t3code-thr-3"})
+		if code, data := refusalOf(t, err); code != "send_now_in_doubt" || data["delivered"] != "unknown" {
+			t.Errorf("err = %s %v, want send_now_in_doubt with delivered=unknown", code, data)
+		}
+	})
+
+	t.Run("stale approval-required mode falls back to full-access on escalation denied", func(t *testing.T) {
+		f := newFakeT3Code(t)
+		f.threads = t3codeQueueThreads()
+		f.queue = map[string][]t3codeFakeQueued{"thr-4": {{"run-q1", "first"}}}
+		n := startT3CodeQueue(t, f)
+		db := t3codeQueueDB(t)
+		t3codeQueuedRow(t, db, "thr-4", "run-q1", true, nil)
+		// Flip thr-4 to full-access on the server without waiting for the bridge's next refresh.
+		f.mu.Lock()
+		for _, th := range f.threads {
+			if th["threadId"] == "thr-4" {
+				th["runtimeMode"] = "full-access"
+			}
+		}
+		f.mu.Unlock()
+		raw, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": "t3code-thr-4"})
+		if err != nil || !strings.Contains(string(raw), `"sent":true`) {
+			t.Fatalf("send now = %s, %v", raw, err)
+		}
+		want := []string{"cancel full thr-4 run-q1", "send thr-4 first"}
+		if !slices.Equal(f.ops(), want) {
+			t.Errorf("T3 Code got %q, want %q", f.ops(), want)
 		}
 	})
 }

@@ -440,7 +440,8 @@ type t3codeBridge struct {
 	// the bridge's ceiling get no card (t3codebridge_questions.go). Guarded by mu.
 	fullAccessDownUntil time.Time
 
-	firstMu sync.Mutex // one first message to a waiting session at a time (t3codebridge_waiting.go)
+	firstMu     sync.Mutex             // one first message to a waiting session at a time (t3codebridge_waiting.go)
+	threadLocks map[string]*sync.Mutex // per-thread lock for sendNow / send / interrupt ordering (t3codebridge_queue.go)
 }
 
 // t3codeProject is a project as t3_project_list answers it (the fields the bridge reads).
@@ -479,17 +480,18 @@ type t3codeThreadListed struct {
 
 func newT3CodeBridge(mcp *t3codeMCP, conn net.Conn, logf func(string, ...any)) *t3codeBridge {
 	return &t3codeBridge{
-		mcp:      mcp,
-		conn:     conn,
-		logf:     logf,
-		wake:     make(chan struct{}, 1),
-		threadOf: map[string]string{},
-		projects: map[string]t3codeProject{},
-		threads:  map[string]t3codeThreadListed{},
-		asks:     map[string]*t3codeAsk{},
-		waiting:  map[string]*t3codeWaiting{},
-		efforts:  map[string]*t3codeEffort{},
-		queues:   map[string]t3codeQueueSeen{},
+		mcp:         mcp,
+		conn:        conn,
+		logf:        logf,
+		wake:        make(chan struct{}, 1),
+		threadOf:    map[string]string{},
+		projects:    map[string]t3codeProject{},
+		threads:     map[string]t3codeThreadListed{},
+		asks:        map[string]*t3codeAsk{},
+		waiting:     map[string]*t3codeWaiting{},
+		efforts:     map[string]*t3codeEffort{},
+		queues:      map[string]t3codeQueueSeen{},
+		threadLocks: map[string]*sync.Mutex{},
 	}
 }
 

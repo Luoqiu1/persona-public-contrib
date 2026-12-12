@@ -90,8 +90,10 @@ type fakeT3Code struct {
 	// Queued messages (t3codebridge_queue.go): each thread's queue in T3 Code's send order, and the cancels, sends and
 	// interrupts in the order T3 Code got them ("cancel <how> <thread> <run>", "send <thread> <text>",
 	// "interrupt <thread> stop|turn").
-	queue    map[string][]t3codeFakeQueued
-	queueOps []string
+	queue          map[string][]t3codeFakeQueued
+	queueOps       []string
+	failCancelRun  string // if set, t3_queue cancel for this run fails with a non-"not queued" tool error
+	failSendSubstr string // if set, `t3 thread send` whose stdin contains this fails
 }
 
 // t3codeFakeLaunched is the thread t3_thread_launch makes: T3 Code names one launched for an MCP caller "mcp:" and a
@@ -878,6 +880,9 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 		f.pairings = append(f.pairings, label)
 		return json.Marshal(map[string]any{"id": "pair-1", "credential": "PAIRCODE2345", "label": label})
 	case strings.HasPrefix(joined, "thread send --json "):
+		if f.failSendSubstr != "" && strings.Contains(stdin, f.failSendSubstr) {
+			return nil, errors.New("t3 thread send: transient connection error")
+		}
 		f.sends = append(f.sends, args[3]+" "+stdin)
 		f.queueOps = append(f.queueOps, "send "+args[3]+" "+stdin)
 		// A busy thread (a running turn, one waiting on a question among them) gets the message as its next turn.

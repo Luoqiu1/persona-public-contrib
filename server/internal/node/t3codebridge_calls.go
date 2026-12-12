@@ -87,7 +87,11 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 			return map[string]any{"ok": true, "queued": true}, nil
 		}
 		return ok, nil
+	case "session.queue.send_now":
+		return b.sendNow(ctx, threadID)
 	case "session.interrupt":
+		// Stop keeps T3 Code's meaning: thread.stop ends the turn, stops the thread's delegated tasks and holds its
+		// queue, which stays listed on the row and goes with Send now (t3codebridge_queue.go).
 		var res struct {
 			Status string `json:"status"`
 		}

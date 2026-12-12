@@ -86,6 +86,12 @@ type fakeT3Code struct {
 	titles   []string          // "<cli|mcp|full> <title> [generate]" of each start, the title it was launched with
 	updates  []string          // "<mcp|full> <thread> <action> [<title>]" of each t3_thread_update
 	started  map[string]string // thread -> the runtime mode it was launched in, for threads not listed yet
+
+	// Queued messages (t3codebridge_queue.go): each thread's queue in T3 Code's send order, and the cancels, sends and
+	// interrupts in the order T3 Code got them ("cancel <how> <thread> <run>", "send <thread> <text>",
+	// "interrupt <thread> stop|turn").
+	queue    map[string][]t3codeFakeQueued
+	queueOps []string
 }
 
 // t3codeFakeLaunched is the thread t3_thread_launch makes: T3 Code names one launched for an MCP caller "mcp:" and a
@@ -381,10 +387,19 @@ func (f *fakeT3Code) serve(w http.ResponseWriter, r *http.Request) {
 			writeT3Failure(w, msg.ID, "runtime_mode_escalation_denied", "This session's access is approval-required.")
 			return
 		}
+		stop, _ := args["stop"].(bool)
 		f.mu.Lock()
 		f.interrupts = append(f.interrupts, tid)
+		f.queueOps = append(f.queueOps, "interrupt "+tid+" "+map[bool]string{true: "stop", false: "turn"}[stop])
+		active := t3codeFakeActive(f.statusLocked(tid))
 		f.mu.Unlock()
+		if !stop && !active { // T3 Code interrupts the newest running turn, and none runs
+			writeT3Tool(w, msg.ID, map[string]any{"threadId": tid, "runId": nil, "status": "no_active_run"})
+			return
+		}
 		writeT3Tool(w, msg.ID, map[string]any{"threadId": tid, "runId": "run-2", "status": "interrupt_requested"})
+	case "t3_queue":
+		f.queueTool(w, msg.ID, args, fullAccess)
 	case "t3_thread_organize":
 		tid, _ := args["threadId"].(string)
 		f.mu.Lock()
@@ -623,8 +638,11 @@ func (f *fakeT3Code) read(w http.ResponseWriter, id json.RawMessage, args map[st
 		next = page[len(page)-1]["position"]
 	}
 	tid, _ := args["threadId"].(string)
-	thread := map[string]any{"threadId": tid, "itemCount": len(all)}
+	thread := map[string]any{"threadId": tid, "itemCount": len(all), "activeRunId": nil}
 	f.mu.Lock()
+	if status := f.statusLocked(tid); t3codeFakeActive(status) {
+		thread["activeRunId"], thread["status"] = "run-active", status
+	}
 	if !f.countless[tid] {
 		thread["pendingRequestCount"] = len(f.questions[tid])
 	}
@@ -861,6 +879,7 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 		return json.Marshal(map[string]any{"id": "pair-1", "credential": "PAIRCODE2345", "label": label})
 	case strings.HasPrefix(joined, "thread send --json "):
 		f.sends = append(f.sends, args[3]+" "+stdin)
+		f.queueOps = append(f.queueOps, "send "+args[3]+" "+stdin)
 		// A busy thread (a running turn, one waiting on a question among them) gets the message as its next turn.
 		threads, delivery := f.threads, "started"
 		if threads == nil {

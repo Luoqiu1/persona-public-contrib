@@ -1398,6 +1398,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			}
 			moved = h.setTranscripts(ts)
 			h.setEarlier(x.earlier)
+			h.setBackgroundHeld(x.held)
 			h.setCodexThreads(x.threads) // …nor are its Codex threads this machine's (runtimecodex.go)
 			if x.unlistedSaid && rh.reg.setUnlisted(h, x.unlisted) {
 				forgetOfflineScan() // …nor its past sessions' transcripts (runtimeunlisted.go): the next list reads them again
@@ -1481,12 +1482,16 @@ type rowExtras struct {
 	// without the field leaves what the runtime named before.
 	unlisted     map[string]bool
 	unlistedSaid bool
+	// held: session with a transcript → the background tasks the runtime still holds for it once its turn is over
+	// (background_held, runtimetranscript.go); a row without the field is not in it.
+	held map[string][]string
 }
 
 // runtimeRowExtras is resumeArgvs, runtimeTranscripts, earlierTranscripts, runtimeCodexThreads and unlistedTranscripts
 // of a runtime.sessions push, read in one pass rather than one each, its rows into a slice of rows rows (the size the
 // push's sessions were decoded into, so it is not grown row by row). A push one of them cannot read (a field of the
-// wrong type) has each read on its own, as before: the others may still read.
+// wrong type) has each read on its own, as before: the others may still read (background_held then reads as said by
+// no row: the transcripts say alone, as before).
 func runtimeRowExtras(params json.RawMessage, rows int) rowExtras {
 	type extras struct {
 		SessionID   string   `json:"session_id"`
@@ -1494,6 +1499,7 @@ func runtimeRowExtras(params json.RawMessage, rows int) rowExtras {
 		Transcript  string   `json:"transcript"`
 		Earlier     []string `json:"earlier_transcripts"`
 		CodexThread string   `json:"codex_thread"`
+		Held        []string `json:"background_held"`
 	}
 	var p struct {
 		Sessions []extras `json:"sessions"`
@@ -1518,6 +1524,12 @@ func runtimeRowExtras(params json.RawMessage, rows int) rowExtras {
 					x.earlier = map[string][]string{}
 				}
 				x.earlier[s.SessionID] = e
+			}
+			if s.Held != nil {
+				if x.held == nil { // few rows name one: no map until a row does
+					x.held = map[string][]string{}
+				}
+				x.held[s.SessionID] = cleanBackgroundHeld(s.Held)
 			}
 		}
 		if namesCodexThread(s.SessionID, s.CodexThread) {

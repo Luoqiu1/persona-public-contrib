@@ -2,6 +2,8 @@
   "region": "Queued messages",
   "status": "Queued, not sent yet",
   "status_short": "Queued",
+  "status_paused": "Paused",
+  "paused_hint": "Send now to continue",
   "ambient_running": "Running in background",
   "waiting_on": "Waiting on {task}",
   "waiting_fallback": "Waiting on background task",

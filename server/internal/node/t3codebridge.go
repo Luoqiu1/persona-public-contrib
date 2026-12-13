@@ -61,7 +61,9 @@ import (
 //     running turn is interrupted without stop, a held queue is taken out and sent again in order (t3codebridge_queue.go).
 //   - A thread on a Claude provider runs Claude Code through its SDK, so its conversation is a Claude transcript on this
 //     machine: its row names that transcript, read from the server's state database beside its state, so the thread is
-//     listed once and a message to the transcript goes to the thread (t3codebridge_transcripts.go).
+//     listed once and a message to the transcript goes to the thread (t3codebridge_transcripts.go). Once no run is
+//     live, the row also names the background work T3 Code still holds, so a background command Stop ended is not
+//     shown running for ever (#31310).
 //
 // What T3 Code does not let the bridge do stays in T3 Code: approvals (its MCP tools cannot answer one), rewinds,
 // worktree management and changing a running thread's mode or effort.
@@ -470,6 +472,9 @@ type t3codeThreadListed struct {
 	ItemCount          int    `json:"itemCount"`
 	Settled            bool   `json:"settled"`
 	UpdatedAt          string `json:"updatedAt"`
+	// PendingBackgroundTasks is the background work T3 Code still holds for the thread (its provider's task ids); nil
+	// from a server that does not list it (t3codebridge_transcripts.go, "Background work T3 Code ended").
+	PendingBackgroundTasks *[]t3codePendingTask `json:"pendingBackgroundTasks"`
 
 	// pending is how many approvals and questions the thread waits on (its read's pendingRequestCount), read for live
 	// threads only; nil when not read or from a server that does not count them.
@@ -574,6 +579,9 @@ func (b *t3codeBridge) refresh(ctx context.Context) error {
 			row["transcript"] = c.session
 			if len(c.earlier) > 0 { // …and was the earlier ones' before (#26214)
 				row["earlier_transcripts"] = c.earlier
+			}
+			if held, ok := t3codeBackgroundHeld(th); ok { // …whose background work T3 Code ended, Stop's included (#31310)
+				row["background_held"] = held
 			}
 		}
 		if q := b.queues[th.ThreadID].texts; len(q) > 0 { // T3 Code's queue: messages that wait for a turn (t3codebridge_queue.go)

@@ -172,6 +172,9 @@ type Registry struct {
 	build      int64
 	platform   string
 
+	// VerifyContribution checks a fresh package against the host's alias
+	// contract and signed market. Called outside mu, like CanEnable.
+	VerifyContribution func(context.Context, *Extension) VerifiedProvenance
 	// OnChange is called after each change, outside the registry's lock.
 	OnChange func(Change)
 	// Logf is the hub's log (what Load did about an interrupted uninstall); nil: nothing is logged.
@@ -390,7 +393,7 @@ func (r *Registry) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.recoverUninstalls(rows) // before the rows are read: a package put back is found where its row says
+	r.recoverUninstalls(ctx, rows) // before the rows are read: a package put back is found where its row says
 	r.mu.Lock()
 	r.dropStalePreviews()
 	clear(r.dormant)
@@ -509,7 +512,7 @@ func (r *Registry) loadBuiltinRow(p *Extension, row Record) {
 func (r *Registry) loadInstalledRow(ctx context.Context, row Record) *Extension {
 	p := r.fromRow(row)
 	if p.Problem == "" && len(p.Full.WebBundleItems()) > 0 {
-		sealed, err := verifyWebPackage(ctx, p.Full, p.Dir, r.platform)
+		sealed, err := verifyWebPackageFor(ctx, p.Full, p.Dir, r.platform, restorePackage)
 		if err != nil {
 			p.Warnings = append(p.Warnings, err.Error())
 		} else {
@@ -526,7 +529,7 @@ func (r *Registry) fromRow(row Record) *Extension {
 	row.ExpectedRetention = time.Time{}
 	row.ExpectedConfig, row.DeleteSecrets = nil, nil
 	p := &Extension{Record: row}
-	m, err := Parse(row.Manifest)
+	m, err := parseManifest(row.Manifest, restorePackage)
 	if err != nil {
 		var loose Manifest
 		_ = json.Unmarshal(row.Manifest, &loose)
@@ -642,6 +645,9 @@ func snapshotExtension(p *Extension) *Extension {
 		storage.Keys = slices.Clone(storage.Keys)
 		storage.Patterns = slices.Clone(storage.Patterns)
 		out.Record.Granted.Storage = &storage
+	}
+	if grant := p.Record.Granted.Secrets; grant != nil {
+		out.Record.Granted.Secrets = &SecretsPermission{Keys: slices.Clone(grant.Keys)}
 	}
 	out.Record.DisabledContributions = slices.Clone(p.Record.DisabledContributions)
 	out.Record.PackOff = slices.Clone(p.Record.PackOff)

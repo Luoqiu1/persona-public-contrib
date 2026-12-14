@@ -2437,12 +2437,16 @@ export function TaskDetailView({
             )}
             </>}
             stage={tabbed && stageBar}
-            progress={showProgressTimeline && (
+            progress={<>{showProgressTimeline && (
               <Suspense fallback={null}>
                 <TodoProgressTimeline todoId={task.id} manager={targetManager} updatedAt={task.updated_at} agents={tabbed ? task.agents : undefined}
                   sessionTitle={(machine, session) => agentLookup(machine, session)?.title} onProgress={tabbed ? setProgress : undefined} />
               </Suspense>
             )}
+
+            {/* After the timeline: before the wait banner in the default layout, after it on the tabbed Progress tab. The wait slot stays falsy when there is no wait. */}
+            <TaskCoveredByBanner taskId={task.id} onOpen={handleSlotOpenTask} />
+            </>}
             wait={waitReasonText && (!repeatedWait || task.wait?.until) && !(waitKey === "dependency" && activeGates.length > 0) && (
               <div
                 className={tabbed ? "flex flex-wrap items-center gap-2 text-meta text-ink-2" : "task-detail-wait-banner"}
@@ -3731,4 +3735,31 @@ export function TaskDetailView({
     </TaskDetailHeaderContext.Provider>
   );
   return withPanes(detailNode);
+}
+
+// TaskCoveredByBanner renders the #31238 forward covered-by relation on the Core task detail. It reads the live
+// todo list for the target title; the server also projects covered_by_title when available.
+function TaskCoveredByBanner({ taskId, onOpen }: { taskId: string; onOpen: (id: string) => void }) {
+  const todos = useStore((s) => s.todos);
+  const todo = todos.find((item) => item.id === taskId);
+  const targetId = todo?.covered_by;
+  if (!targetId) return null;
+  const target = todos.find((item) => item.id === targetId);
+  const title = todo?.covered_by_title || target?.title || "";
+  return (
+    <div className="task-detail-wait-banner" data-tone="info" data-testid="task-detail-covered-by">
+      <Icon name="link" size={14} stroke={2.2} className="task-detail-wait-icon" />
+      <span className="min-w-0 flex-1 font-medium text-ink [overflow-wrap:anywhere]">
+        {title ? t("todos.covered_by_task_line", { title }) : t("todos.covered_by_other")}
+      </span>
+      {/* ui-placement-ok: the covered-by banner's own link, opening the task that covers this one; it belongs to the banner's message, not to a task action set, so it does not go through a registered placement slot */}
+      <button
+        type="button"
+        className="shrink-0 text-accent-ink underline-offset-2 hover:underline"
+        onClick={() => onOpen(targetId)}
+      >
+        {t("todos.open_covering_todo")}
+      </button>
+    </div>
+  );
 }

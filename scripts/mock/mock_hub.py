@@ -2649,7 +2649,7 @@ ASSISTANT += [] if os.environ.get("MOCK_HEALTH_EMPTY") else [
     health_sess("hlth0003-0000-4000-8000-000000000003", "步数目标", 60 * 70, "最近 7 天平均 7,860 步，离每天 8,000 步差一点。"),
     health_sess("hlth0004-0000-4000-8000-000000000004", "今天吃了什么", 15, "今天吃了 1,830 kcal，还能吃 420 kcal。"),
 ]
-# The health space's reports/ (docs/assistant/health.md"Health reports"): originals with their records, an original not summarized yet,
+# The health space's reports/ (docs/assistant/health.md"Checkup reports"): originals with their records, an original not summarized yet,
 # a record alone (a photo sent in a conversation).
 HEALTH_REPORT_RECORD = "报告日期：2026-10-28\n机构：示例体检中心\n类型：年度体检\n\n| 项目 | 结果 | 单位 | 参考范围 | 异常 |\n| --- | --- | --- | --- | --- |\n| 总胆固醇 | 5.8 | mmol/L | < 5.2 | 偏高 |\n| 低密度脂蛋白 | 3.6 | mmol/L | < 3.4 | 偏高 |\n| 空腹血糖 | 5.1 | mmol/L | 3.9–6.1 | |\n\n结论：血脂略高，建议三个月后复查。\n"
 
@@ -2898,9 +2898,77 @@ RUNS = sorted([
     run("run_morning_3", "routine", "morning", "早报", prev_at("09:00", WEEKDAYS, back=3), "ok", machine_id="server", session_id=ASK2),
     run("run_morning_4", "routine", "morning", "早报", prev_at("09:00", WEEKDAYS, back=4), "ok", machine_id="server", session_id=ASK2),
 ], key=lambda r: r["at"], reverse=True)
+RUN_STATES = None  # None: omit run_states (legacy hub shape); list: emit run_states alongside terminal runs
 if os.environ.get("MOCK_SCHEDULE") == "empty":
     SCHEDULE[:], RUNS[:] = [], []
 SCHEDULE_START = copy.deepcopy({"schedule": SCHEDULE, "runs": RUNS})  # a dict, so scripts/android.sh anonymises it too
+
+
+def apply_schedule_outcomes_mode(mode):
+    """Switch the mock schedule between phased `run_states`, delayed completion (`settled`), legacy `runs`, and default."""
+    global RUN_STATES
+    start = copy.deepcopy(SCHEDULE_START)
+    SCHEDULE[:], RUNS[:] = start["schedule"], start["runs"]
+    RUN_STATES = None
+    if mode in ("", "reset"):
+        return {"ok": True, "mode": "reset"}
+    if mode == "legacy":
+        RUNS[:] = [
+            run("run_leg_ok", "routine", "morning", "早报", ago(minutes=12), "ok", ago(minutes=12),
+                machine_id="server", session_id=ASK2),
+            run("run_leg_fail", "routine", "rt_weekly", "周报", ago(hours=2), "failed", ago(hours=2),
+                error="assistant machine is offline"),
+        ]
+        return {"ok": True, "mode": "legacy"}
+    if mode in ("phases", "settled"):
+        settled = mode == "settled"
+        for t in SCHEDULE:
+            if t["id"] == "morning":
+                t["last_phase"] = "succeeded" if settled else "accepted"
+                t["last_phase_at"] = ago(minutes=2)
+                t["last_status"] = "ok"
+            elif t["id"] == "fu_patrol":
+                t["last_phase"] = "running"
+                t["last_phase_at"] = ago(minutes=4)
+                t["last_status"] = "ok"
+            elif t["id"] == "rt_patrol":
+                t["last_phase"] = "unconfirmed"
+                t["last_phase_at"] = ago(minutes=8)
+                t["last_status"] = "failed"
+                t["machine_id"] = "server"
+                t["session_id"] = ASK1
+                t.pop("last_session_id", None)
+                t.pop("run_session_id", None)
+            elif t["id"] == "rt_weekly":
+                t["last_phase"] = "failed"
+                t["last_phase_at"] = ago(minutes=15)
+            elif t["id"] == "evening":
+                t["last_phase"] = "skipped"
+                t["last_phase_at"] = ago(minutes=20)
+        all_states = [
+            run("run_acc", "routine", "morning", "早报", ago(minutes=2), "ok", ago(minutes=2),
+                phase="succeeded" if settled else "accepted", machine_id="server", session_id=ASK2),
+            run("run_running", "routine", "fu_patrol", "Agent 巡检", ago(minutes=4), "ok", ago(minutes=4),
+                phase="running", machine_id="server", session_id=ASK2),
+            run("run_unconfirmed", "routine", "rt_patrol", "项目巡检", ago(minutes=8), "failed", ago(minutes=8),
+                phase="unconfirmed", delivery_unknown=True, origin_machine_id="server", origin_session_id=ASK1),
+            run("run_future", "followup", "fu_ci", "看看 CI 跑完没有", ago(minutes=11), "ok", ago(minutes=11),
+                phase="queued_remote", machine_id="server", session_id=ASK2),
+            run("run_succeeded", "routine", "morning", "早报", ago(minutes=14), "ok", ago(minutes=14),
+                phase="succeeded", machine_id="server", session_id=ASK2),
+            run("run_failed", "routine", "rt_weekly", "周报", ago(minutes=18), "failed", ago(minutes=18),
+                phase="failed", error="assistant machine is offline"),
+            run("run_skipped", "routine", "evening", "晚间回顾", ago(minutes=24), "skipped", ago(minutes=24),
+                phase="skipped", owner_skipped=True),
+        ]
+        terminal = [r for r in all_states if r.get("phase") in ("succeeded", "failed", "skipped") and not r.get("delivery_unknown")]
+        RUNS[:] = terminal
+        RUN_STATES = all_states if len(terminal) != len(all_states) else None
+        return {"ok": True, "mode": mode}
+    return {"ok": False, "mode": mode}
+
+
+# MOCK_SCHEDULE_OUTCOMES, which starts the hub in one of these modes, is scripts/mock/schedule_outcomes_mock.py's (#32067).
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -12857,6 +12925,7 @@ KEYS = []  # bodies of …/keys (the terminal's key bar and text field; GET /moc
 REWINDS = []  # bodies of …/rewind (#2436; GET /mock/rewinds)
 QUEUE_EDITS = []  # bodies of …/queue with the queue they pulled back (GET /mock/queue)
 SEND_NOWS = []  # "machine/session" of every …/queue/send-now, refused ones too (GET /mock/send_nows; #7169: one tap, one)
+RELAY_DELIVERS = []  # conversation IDs of every POST …/relays/deliver (GET /mock/relay_delivers; #31884)
 UPLOADS = []  # files received (GET /mock/uploads)
 SENT = []  # bodies of sends, one per client_msg_id (GET /mock/sent)
 SENT_TO = []  # where each of them went: machine_id, session_id, client_msg_id, text (GET /mock/sent_to)
@@ -14266,7 +14335,7 @@ for _i in range(int(os.environ.get("MOCK_INBOX_EXTRA", "0"))):
                   "started_at": ago(hours=3, minutes=_i), "updated_at": ago(hours=3, minutes=_i), "tier": "fyi", "read": False,
                   "mail": {"account_id": "acc1", "mailbox": "INBOX", "uids": [900 + _i], "from": {"name": "示例商城", "email": "shop@example.com"}}})
 
-# MOCK_INBOX_EVENTS=1: inbox events (docs/assistant/inbox.md"Events, handling chains, and suggestions"): the list is scripts/mock/inbox_events.json, one
+# MOCK_INBOX_EVENTS=1: inbox events (docs/assistant/inbox.md"Events and handling chain"): the list is scripts/mock/inbox_events.json, one
 # item per state (a reply suggestion, Urgent preparing, waiting, an Agent working, an agent suggestion, failed, a
 # conclusion in FYI, noise, done by a self-reply and by the manager), its times shifted so `as_of` is now. POST /api/v1/inbox/{id}/suggestion acts as
 # the hub does (409 suggestion_stale on another version); GET /mock/inbox_events/bump?id=<item> puts a new suggestion
@@ -28120,6 +28189,7 @@ class H(BaseHTTPRequestHandler):
                 photo = {"mime": "image/png", "data": mock_png()}
                 QUEUED_PHOTOS["请看图片"] = [photo for _ in range(int(q.get("photos", ["1"])[0] or 1))]
                 QUEUE_EDITS.clear()
+                RELAY_DELIVERS.clear()
                 push_machine(ASSISTANT[0]["machine_id"])
             DOMAINS.reset()  # last, so a domain's hook can put back what the reset above rebuilt
             return self.send_json({"ok": True})
@@ -28163,6 +28233,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/mock/queue": return self.send_json(queue_messages(q.get("text", [None])[0], "clear" in q, int(q.get("photos", ["0"])[0] or 0)))
         if p == "/mock/queue_edits": return self.send_json({"edits": QUEUE_EDITS})
         if p == "/mock/send_nows": return self.send_json({"send_nows": SEND_NOWS})
+        if p == "/mock/relay_delivers": return self.send_json({"relay_delivers": RELAY_DELIVERS})
         if p == "/mock/terminal_input": return self.send_json({"input": TERMINAL_INPUT})
         if p == "/mock/terminal_node":
             state, mid = q.get("state", [""])[0], q.get("machine", [TERMINAL_NODE["machine"]])[0]
@@ -28399,7 +28470,12 @@ class H(BaseHTTPRequestHandler):
             return
         if p == "/api/v1/assistant/runs":
             ref = parse_qs(urlparse(self.path).query).get("ref", [""])[0]
-            return self.send_json({"runs": [r for r in RUNS if not ref or r["ref_id"] == ref]})
+            body = {"runs": [r for r in RUNS if not ref or r["ref_id"] == ref]}
+            if RUN_STATES is not None:
+                filtered_states = [r for r in RUN_STATES if not ref or r["ref_id"] == ref]
+                if len(filtered_states) != len(body["runs"]):
+                    body["run_states"] = filtered_states
+            return self.send_json(body)
         if p == "/api/v1/assistant/places":
             return self.send_json({"places": PLACES})
         if p == "/api/v1/assistant/memory":
@@ -28412,10 +28488,12 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"path": path, "name": path.rsplit("/", 1)[1], "size": len(HEALTH_REPORT_RECORD.encode()), "text": HEALTH_REPORT_RECORD, "truncated": False, "is_dir": False})
         if p == "/mock/schedule": return self.send_json({"ran": SCHEDULE_RAN})
         if p == "/mock/schedule/reset":  # back to the starting schedule (captures that ran or cancelled something)
-            start = copy.deepcopy(SCHEDULE_START)
-            SCHEDULE[:], RUNS[:] = start["schedule"], start["runs"]
+            apply_schedule_outcomes_mode("reset")
             del SCHEDULE_RAN[:]
             return self.send_json({"ok": True})
+        if p == "/mock/schedule/outcomes":
+            mode = (q.get("mode") or ["phases"])[0]
+            return self.send_json(apply_schedule_outcomes_mode(mode))
         if p == "/mock/renamed": return self.send_json({"renamed": RENAMED})
         if p == "/mock/model-fallback/reset" and MODEL_FALLBACK:  # #2528: back to before "Back to configured model"
             for _s in SESSIONS + ASSISTANT:
@@ -29816,8 +29894,11 @@ class H(BaseHTTPRequestHandler):
             mid = body.get("machine_id") or ASSISTANT_CONFIG["machine_id"]
             home = next((m.get("home") for m in MACHINES if m["id"] == mid), None)
             session.update(machine_id=mid, **({"cwd": home + "/.persona/assistant"} if home and mid != "server" else {}))
-            session.update(status="working", state="working", updated_at=now, launcher=body.get("launcher") or "claude",
-                           permission_mode=body.get("permission_mode") or "", effort=body.get("effort") or "")
+            # An empty prompt with no images opens it with no first message (a call from the new-conversation page,
+            # docs/assistant/voice.md 6.14): idle, and no first line.
+            empty = not prompt.strip() and not body.get("images")
+            session.update(status="idle" if empty else "working", state="idle" if empty else "working", updated_at=now,
+                           launcher=body.get("launcher") or "claude", permission_mode=body.get("permission_mode") or "", effort=body.get("effort") or "")
             listed = next((m for m in LAUNCHER_MODELS.get(session["launcher"], {}).get("models", [])
                            if m.get("id") == (body.get("model") or engine_default_model(session["launcher"]))), {})
             tiers = listed.get("service_tiers") or []
@@ -29843,7 +29924,10 @@ class H(BaseHTTPRequestHandler):
                     if sid in subscribed:
                         try: send({"type": "items", "machine_id": mid, "session_id": sid, "items": first, **span(first, 0)})
                         except Exception: pass
-            threading.Timer(float(os.environ.get("MOCK_ASSISTANT_TRANSCRIPT_SECONDS", "1")), written).start()
+            if empty:
+                ITEMS[sid] = []
+            else:
+                threading.Timer(float(os.environ.get("MOCK_ASSISTANT_TRANSCRIPT_SECONDS", "1")), written).start()
             return self.send_json({"session": session})
         if p.endswith("/messages") and not os.environ.get("MOCK_SEND_REFUSE"):  # sent messages, once per client_msg_id
             body = json.loads(self.last_body or b"{}")
@@ -30748,6 +30832,22 @@ class H(BaseHTTPRequestHandler):
                     push_machine(s["machine_id"])  # as the hub pushes the node's new row: a delta hub's app keeps pushed rows
                     return self.send_json({"ok": True})
             return self.send_json({"error": "session not found"}, 404)
+        if p.startswith("/api/v1/assistant/conversations/") and p.endswith("/relays/deliver"):  # owner Deliver now (#31884)
+            cid = unquote(p.split("/")[5])
+            RELAY_DELIVERS.append(cid)
+            s = next((x for x in ASSISTANT if x["session_id"] == cid), None)
+            if not s:
+                return self.send_json({"error": "conversation not found"}, 404)
+            queued = list(s.get("queued") or [])
+            relayed = s.get("queued_relayed") or 0
+            own_items = queued[:max(len(queued) - relayed, 0)]
+            relayed_items = queued[max(len(queued) - relayed, 0):]
+            promoted = [item for item in relayed_items if "（不唤醒）：" in item or "（稍后唤醒）：" in item]
+            kept_ordinary = [item for item in relayed_items if item not in promoted]
+            s["queued"] = own_items + kept_ordinary
+            s["queued_relayed"] = len(kept_ordinary)
+            push_machine(s["machine_id"])
+            return self.send_json({"queued_count": len(promoted)})
         if p.startswith("/api/v1/sessions/") and p.endswith("/queue/send-now"):  # node session.queue.send_now (#6088)
             SEND_NOWS.append(p.split("/")[4] + "/" + p.split("/")[5])
             s = next((x for x in SESSIONS + ASSISTANT if x["session_id"] == p.split("/")[5]), None)

@@ -567,6 +567,8 @@ type assistantPrepareState struct {
 	// said them (assistant.prepare categories): its processes' PERSONA_CATEGORIES when categoriesKnown is true.
 	categories      string
 	categoriesKnown bool
+	// guidedReference is set only by a manager preparing slim guided instructions.
+	guidedReference string
 	// direct: the manager's direct prompt profile for this directory (assistant.prepare prompt_profile, direct_prompt.go).
 	direct bool
 }
@@ -701,6 +703,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			}
 			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 				"assistant": assistant, "guest": isGuest}
+			if assistantwire.IsResourceLaneTool(req.Name) {
+				params["verified_lane_caller"] = true
+			}
 			if req.Name == assistantwire.ExpandEventTool {
 				params["verified_event_caller"] = true
 			}

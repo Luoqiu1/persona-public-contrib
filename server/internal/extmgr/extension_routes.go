@@ -190,7 +190,8 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 		d.NodeMachines = m.Node.Machines
 		d.Form = nodeConfirmForm(l, form, m, d.Name)
 	}
-	for _, u := range ps.localizeUI(l, ps.uiPlaces("", "", extwire.UIPlatform(principalOf(ctx).Client))) {
+	caller := principalOf(ctx)
+	for _, u := range ps.localizeUI(l, ps.uiPlaces("", "", extwire.UIPlatform(caller.Client), caller.UICapabilities)) {
 		if u.Extension == p.Record.ID && extension.FullPage(u.Placement) {
 			d.UI = append(d.UI, u)
 		}
@@ -367,6 +368,7 @@ func (h *Manager) installConsent(w http.ResponseWriter, r *http.Request, preview
 func (h *Manager) extensionRoutes(api *http.ServeMux) {
 	h.extensionUIRoutes(api)
 	h.extensionImageRoutes(api)
+	h.extensionUploadRoutes(api)
 	h.extensionLogoRoutes(api)
 	h.extensionSystemRoutes(api)
 	h.marketRoutes(api)

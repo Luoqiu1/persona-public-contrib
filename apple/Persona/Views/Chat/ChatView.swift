@@ -1145,6 +1145,10 @@ struct ChatView: View {
         let engineHistoryKey = ""
         let engineHistoryVersion = 0
         #endif
+        let liveModelState = branchView?.viewingHistory != true && frozen == nil && viewing == nil
+        let askedModel = liveModelState ? ModelNames.effectiveRequestedModel(session: session) : nil
+        let replyModelAgent = liveModelState ? session?.agent : nil
+        let activeModelFallback = liveModelState ? session?.modelFallback : nil
         let key = ChatScratch.LinesKey(store: "\(shownKey.machineID)/\(shownKey.sessionID)", version: frozen == nil ? store.version : cut,
                                        first: items.first?.id, live: branchView?.viewingHistory == true ? nil : (frozen == nil ? liveTurnID : frozen?.live), open: openWork,
                                        runs: openRuns, frozen: branchView != nil ? nil : frozen, feed: ChatLines.feedKey(allFeed), feedEarliest: feedEarliest,
@@ -1161,7 +1165,9 @@ struct ChatView: View {
                                        processLayout: messageProcessLayout,
                                        botmuxMode: botmuxMode, botmuxSession: isBotmuxSession, branchStamp: branchStamp,
                                        collaborationRoles: model.collaborationRolesEnabled(for: shownKey),
-                                       engineHistoryKey: engineHistoryKey, engineHistoryVersion: engineHistoryVersion)
+                                       engineHistoryKey: engineHistoryKey, engineHistoryVersion: engineHistoryVersion,
+                                       askedModel: askedModel, replyModelAgent: replyModelAgent,
+                                       activeModelFallback: activeModelFallback)
         if scratch.linesKey == key { return scratch.lines }
         var blocks = store.blocks
         if branchView != nil {
@@ -1196,6 +1202,8 @@ struct ChatView: View {
             }
         }
         lines = ModelChanges.mark(lines)
+        lines = ModelChanges.markReplyModels(lines, asked: askedModel, replyModelAgent: replyModelAgent,
+                                             activeModelFallback: activeModelFallback, stale: !liveModelState)
         #if os(iOS)
         // An Agent's long finished answers as several rows: one row many screens tall stuttered whenever it was on
         // screen (#4970). Persona's own conversation keeps its boxed answers whole.
@@ -1907,18 +1915,21 @@ struct ChatView: View {
             } else if r.errorCandidate != nil, let card = turnErrorCard(line, raw: r.errorCandidate?.text) {
                 card
             } else if minimalReplies, case .assistant = r {
-                rowView(r, isLatest: false, live: true)
+                rowView(r, isLatest: false, live: true, replyModel: line.replyModel)
                     .unfolding(Unfolding(revealing: scratch.revealingReply?.id == line.id
                                          && (scratch.revealingReply?.until ?? .distantPast) > .now))
             } else {
                 rowView(r, isLatest: false, live: true, showsSource: line.showsSource, hidesPrompt: line.hidesPrompt,
-                        compactSourceLabel: line.compactSourceLabel)
+                        compactSourceLabel: line.compactSourceLabel, replyModel: line.replyModel)
             }
         case .answerPart(let item, let part, let index, let count):
             VStack(alignment: .leading, spacing: 0) {
                 AssistantTextPart(item: item, part: part, index: index, count: count).equatable()
                     .chatMark(index == 0 ? "chat.answer." + item.id : "chat.answer.\(item.id).\(index)")
-                if index == count - 1 { ReplyUsageFooter(item: item) }
+                if index == count - 1 {
+                    if let replyModel = line.replyModel { ReplyModelLabel(model: replyModel, itemID: item.id).equatable() }
+                    ReplyUsageFooter(item: item)
+                }
             }
         case .feed(let item): FeedLine(item: item, group: shownKey.group)
         case .quick(let result): QuickResultCard(result: result)
@@ -1964,14 +1975,20 @@ struct ChatView: View {
             // Close to the bubble below it, like the photos on a message being sent (the list's spacing is 14).
             SentPhotos(images: items.compactMap(\.image)).padding(.bottom, -8)
         case .work(let id, let items, let live, let start, let end):
-            WorkLine(items: items, live: live, start: start, end: end, open: isOpen(id, live: live), agents: live ? agentsWorking : nil,
-                     compaction: live ? model.liveCompaction(key) : nil,
-                     accepting: live && items.isEmpty && sendPhase == .processing && !status.isActive,
-                     minimal: minimalReplies,
-                     openTerminal: live && style == .dev && session?.canTerminal == true ? { openTerminal() } : nil) {
-                toggleWork(id, fromHeader: true)
+            VStack(alignment: .leading, spacing: 0) {
+                WorkLine(items: items, live: live, start: start, end: end, open: isOpen(id, live: live), agents: live ? agentsWorking : nil,
+                         compaction: live ? model.liveCompaction(key) : nil,
+                         retryLabel: live ? assistantRetryLabel : nil,
+                         accepting: live && items.isEmpty && sendPhase == .processing && !status.isActive,
+                         minimal: minimalReplies,
+                         openTerminal: live && style == .dev && session?.canTerminal == true ? { openTerminal() } : nil) {
+                    toggleWork(id, fromHeader: true)
+                }
+                .equatable()
+                if !live, let replyModel = line.replyModel {
+                    ReplyModelLabel(model: replyModel, itemID: nil).equatable()
+                }
             }
-            .equatable()
             .modifier(WorkHeadReport(id: id, moved: workHeadMoved))
         case .workStep(let group, let item, let first):
             Group {
@@ -3794,7 +3811,7 @@ struct ChatView: View {
                 }
             }
         }
-        // Out of the way of a voice call (docs/assistant/voice.md 6.2「通话期间」), back when it ends.
+        // Out of the way of a voice call (docs/assistant/voice.md 6.2「During call」), back when it ends.
         HiddenDuringCall(key: key) {
             // Needs You (always visible), In Progress and neutral Wrap Up in one row (#3393, #16165); Finished opens
             // from the tray header instead of staying persistent on the collapsed bar.
@@ -3930,6 +3947,7 @@ struct ChatView: View {
                                    photoMarks: model.chat(key).queuePhotoMarks,
                                    sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
                                    edits: session?.canEditQueue == true,
+                                   canDeliverRelays: viewing == nil && model.canDeliverQueuedRelays(key),
                                    persona: session?.assistant == true ? model.assistantShownName : nil,
                                    agentName: session?.agentLabel ?? "Claude")
                     }
@@ -4272,11 +4290,21 @@ struct ChatView: View {
         .background { ChatPin.Finder(pin: pin) }
     }
 
+    private var assistantRetryLabel: String? {
+        !backgroundActivity && isAssistantConversation ? model.liveRetry(shownKey)?.attemptText : nil
+    }
+
     private func transientRows(lines: [ChatLine], pending: [PendingMessage]) -> [ChatStackRow] {
         guard !editBranches.viewingHistory else { return [] }
         var rows: [ChatStackRow] = []
-        if hasLiveTail, !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
+        let retry = frozen == nil ? assistantRetryLabel : nil
+        if hasLiveTail, retry == nil || !showsMinimalReplyProgress,
+           !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
             rows.append(.live)
+        }
+        if let retry {
+            if let row = ChatStackRow.standaloneRetry(retry, lines: lines) { rows.append(row) }
+            return rows
         }
         // Before the turn is running, keep feedback in the same list as the work line that will replace it.
         if frozen == nil {
@@ -4307,6 +4335,10 @@ struct ChatView: View {
             } else {
                 ChatLiveText(store: store, held: frozen?.text, hidesBotmuxSentinel: isBotmuxSession && botmuxMode == .decoded)
             }
+        case .retry(let label):
+            TypingIndicator(text: label, compact: minimalReplies)
+                .minimumScaleFactor(0.5)
+                .flippedBack()
         case .sendFeedback(let phase):
             TypingIndicator(text: phase.label)
                 .flippedBack()
@@ -7206,7 +7238,8 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func rowView(_ row: ChatRow, isLatest: Bool, live: Bool, showsSource: Bool = true,
-                                     hidesPrompt: Bool = false, compactSourceLabel: String? = nil) -> some View {
+                                     hidesPrompt: Bool = false, compactSourceLabel: String? = nil,
+                                     replyModel: ReplyModel? = nil) -> some View {
         switch row {
         case .user(let i):
             userRow(i, showsSource: showsSource, hidesPrompt: hidesPrompt, compactSourceLabel: compactSourceLabel)
@@ -7218,6 +7251,7 @@ struct ChatView: View {
                 } else {
                     AssistantText(item: i).equatable().chatMark("chat.answer." + i.id)
                 }
+                if let replyModel { ReplyModelLabel(model: replyModel, itemID: i.id).equatable() }
                 ReplyUsageFooter(item: i)
             }
         case .thinking(let i):
@@ -7271,7 +7305,9 @@ struct SessionLiveRetryNote: View {
                 ThemedIcon(Theme.Icon.retry).font(Theme.Font.labelStrong).foregroundStyle(Theme.cautionText)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     Text(retry.attemptText).font(Theme.Font.secondaryStrong).foregroundStyle(Theme.cautionText)
-                    Text(retry.error.reason).font(Theme.Font.secondary)
+                    if retry.maxAttempts != nil {
+                        Text(retry.error.reason).font(Theme.Font.secondary)
+                    }
                     Text(retry.error.raw).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(2)
                         .textSelection(.enabled)
                 }
@@ -8047,7 +8083,7 @@ struct Composer: View, Equatable {
     private var modesTitle: SessionModes.ComposerTitle? {
         let effort = setsModes || setsEffortOnly
         if let name = assistantEffectiveName {
-            return SessionModes.composerTitle(model: name, effort: effort ? SessionModes.effortLabel(model.session(key)?.effort) : nil)
+            return SessionModes.composerTitle(model: name, effort: effort ? SessionModes.effortLabel(SessionModes.explicitEffort(model.session(key)?.effort)) : nil)
         }
         return SessionModesMenu.title(model.session(key), setsModes: effort)
             ?? (effort || canPickModel || canSwitchEngine ? .init(model: model.session(key)?.agentLabel ?? String(localized: "Model [Assistant View c98e11]")) : nil)
@@ -8152,6 +8188,8 @@ struct Composer: View, Equatable {
         let showsModelFallback = session.flatMap { ModelFallbackText.card($0, headless: $0.assistant == true) } != nil
         let showsVoiceEnded = voice != nil && !inCall && voice?.showsEnded(on: key) == true
         let activeSuggestion = inCall ? nil : suggestion
+        let assistantConversation = AssistantModelChoice.isAssistantConversation(
+            pageIsAssistant: assistantChrome, isMain: isMainAssistantChat, sessionAssistant: session?.assistant == true)
         let advisory: ComposerAdvisoryBanner? = assistantChrome ? ComposerBannerCoordinator.advisory(for: .init(
             critical: .init(
                 stoppedAgent: session?.isStopped == true,
@@ -8186,7 +8224,7 @@ struct Composer: View, Equatable {
         }
         return VStack(spacing: Theme.Space.s) {
             // Critical prompts below are never gated or suppressed by advisory arbitration.
-            SessionLiveRetryNote(key: key)
+            if !assistantConversation { SessionLiveRetryNote(key: key) }
             BackgroundTasksBlockerBanner(key: key)
             if offlineManager == nil, let session, let away = model.offlineAgent(session) {
                 Text(verbatim: away.line)
@@ -8401,16 +8439,24 @@ struct Composer: View, Equatable {
                                offersRoles: offersRoleMentions,
                                mentions: mentions,
                                commands: promptCommands,
-                               models: canPickModel ? PromptItems.composerModels(running: model.session(key)?.model, list: runningModels) : [],
-                               modelID: PromptItems.runningModelID(model.session(key)?.model, list: runningModels),
+                               models: canPickModel ? PromptItems.composerModels(running: model.session(key)?.shownModel, list: runningModels) : [],
+                               modelID: PromptItems.runningModelID(model.session(key)?.shownModel, list: runningModels),
                                assistantModelName: assistantModelPickAvailable ? (assistantEffectiveName ?? String(localized: "Change Model…")) : nil,
                                assistantPick: openAssistantModel,
                                pickModel: { id in
-                                   switch PromptItems.modelPick(id, running: model.session(key)?.model, list: runningModels) {
+                                   let currentSession = model.session(key)
+                                   switch PromptItems.modelPick(id, running: currentSession?.shownModel, list: runningModels) {
                                    case .typeID: typingModel = true // #1644: through …/modes
                                    case .keep: break
                                    // a session whose node takes the model (#6294): through …/modes, never as a message
-                                   case .send where model.session(key)?.picksModelByModes == true: Task { await model.setModes(key, model: id) }
+                                   case .send where currentSession?.picksModelByModes == true:
+                                       let keptEffort = SessionModes.keptEffort(current: currentSession?.effort, targetID: id, list: runningModels)
+                                       Task {
+                                           let applied = await model.setModes(key, model: id)
+                                           if applied, let keptEffort {
+                                               await model.setModes(key, effort: keptEffort)
+                                           }
+                                       }
                                    case .send(let text): model.sendNow(key, text: text, images: []) // photos and quotes stay for the message
                                    }
                                },
@@ -8826,7 +8872,7 @@ struct Composer: View, Equatable {
             routeAttachment = RouteAttachmentPrompt(conversation: key.sessionID, todoID: todoID, title: todo.title, raw: raw)
             return false
         }
-        // Routed to a task ("Tell “xx”"): straight to its agent, not to Persona (docs/assistant/unified-entry.md「指向谁」).
+        // Routed to a task ("Tell “xx”"): straight to its agent, not to Persona (docs/assistant/unified-entry.md「Routing」).
         // Not with videos: they are on this conversation's machine, the task's agent may be on another.
         if images.isEmpty, files.isEmpty, key.group == (model.hub?.group ?? ""), TasksStore.shared.sendRouted(key.sessionID, text: message) {
             clearSentDraft(ifMatching: raw)
@@ -9384,6 +9430,10 @@ struct ChatLine: Identifiable {
     var modelNames: (from: String, to: String)?
     /// An upstream refusal's reason on a model-change divider whose switch the refusal's fallback names (#24333).
     var refusalReason: String?
+    /// The folded upstream refusal record attached to a model-change divider so `markReplyModels` preserves fallback state.
+    var refusalFallback: ModelRefusal?
+    /// The answering model metadata rendered under a finished reply or finished work-only exchange (#26534).
+    var replyModel: ReplyModel?
     var plan: ChatPlan?
     /// A dispatch attempt inside an open work line, drawn as a quiet role row instead of an ordinary tool row.
     var collaborationTrace: CollaborationCall?
@@ -9496,6 +9546,7 @@ struct ChatLine: Identifiable {
     /// `line` drawn as `row` under its own id: the list keeps its place (`ChatLines.hidingCloseout`).
     static func replacing(_ line: ChatLine, with row: ChatRow) -> Self {
         var replaced = Self(id: line.id, content: .row(row))
+        replaced.replyModel = line.replyModel
         #if os(iOS)
         replaced.questionRead = line.questionRead
         #endif
@@ -9531,10 +9582,12 @@ struct ChatLine: Identifiable {
     static func placeMap(_ result: PlaceMapResult) -> Self { Self(.placeMap(result)) }
     static func day(_ date: Date) -> Self { Self(.day(date)) }
     static func modeChange(id: String, _ change: APIClient.ModeChange) -> Self { Self(.modeChange(id: id, change: change)) }
-    static func modelChange(id: String, from: String, to: String, reason: String? = nil) -> Self {
+    static func modelChange(id: String, from: String, to: String, reason: String? = nil,
+                            refusalFallback: ModelRefusal? = nil) -> Self {
         var line = Self(.modelChange(id: id, from: from, to: to))
         line.modelNames = (replyModelName(from), replyModelName(to))
         line.refusalReason = reason
+        line.refusalFallback = refusalFallback
         return line
     }
     #if canImport(PersonaAgentSwitch)
@@ -9990,7 +10043,7 @@ struct WorkLine: View, Equatable {
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.isEmpty == b.isEmpty && a.counts == b.counts && a.live == b.live && a.accepting == b.accepting && a.start == b.start && a.end == b.end
             && a.open == b.open && (a.openTerminal == nil) == (b.openTerminal == nil) && a.agents == b.agents && a.doing == b.doing
-            && a.compaction == b.compaction && a.minimal == b.minimal
+            && a.compaction == b.compaction && a.retryLabel == b.retryLabel && a.minimal == b.minimal
     }
 
     private let isEmpty: Bool
@@ -10006,6 +10059,7 @@ struct WorkLine: View, Equatable {
     /// Otherwise, while it runs, the step it names instead of its counts (#2987); drawn as `shown`, which follows it at
     /// most about twice a second.
     private let doing: WorkNow?
+    private let retryLabel: String?
     /// Persona's plugin says the main loop is compacting: the running line says so for as long as the same push lasts.
     private let compaction: SessionLiveCompactionPresentation?
     @State private var shown: WorkNow?
@@ -10014,7 +10068,7 @@ struct WorkLine: View, Equatable {
     let toggle: () -> Void
 
     init(items: [WorkItem], live: Bool, start: Date?, end: Date?, open: Bool, agents: AgentsWorking? = nil,
-         compaction: SessionLiveCompactionPresentation? = nil,
+         compaction: SessionLiveCompactionPresentation? = nil, retryLabel: String? = nil,
          accepting: Bool = false, minimal: Bool = false, openTerminal: (() -> Void)?, toggle: @escaping () -> Void) {
         isEmpty = items.isEmpty
         counts = WorkSummary(items, minimal: minimal)
@@ -10025,6 +10079,7 @@ struct WorkLine: View, Equatable {
         self.open = open
         self.minimal = minimal
         self.agents = live && !minimal ? agents : nil
+        self.retryLabel = retryLabel
         self.compaction = live && !minimal ? compaction : nil
         doing = live && !minimal && self.agents == nil ? WorkNow.of(items) : nil
         _shown = State(initialValue: doing)
@@ -10041,7 +10096,9 @@ struct WorkLine: View, Equatable {
     }
 
     private var compact: some View {
-        let summary = if live && counts.steps > 0 {
+        let summary = if let retryLabel {
+            retryLabel
+        } else if live && counts.steps > 0 {
             String(localized: "Working · \(counts.steps) steps")
         } else if live {
             accepting ? String(localized: "Processing…") : String(localized: "Working…")
@@ -10076,6 +10133,7 @@ struct WorkLine: View, Equatable {
                 .accessibilityIdentifier("work-head")
             }
         }
+        .minimumScaleFactor(retryLabel == nil ? 1 : 0.5)
         // Borrow from the stack's spacing on both sides while preserving the full button frame.
         .padding(.vertical, -Theme.Space.sm)
     }
@@ -10165,7 +10223,15 @@ struct WorkLine: View, Equatable {
     }
 
     @ViewBuilder private func summary(now: Date) -> some View {
-        if let compaction { compactionSummary(compaction) } else if let step { stepSummary(step, now: now) } else { counted(now: now) }
+        if let retryLabel {
+            Text(retryLabel).buttonLabelLine(minimumScale: 0.5)
+        } else if let compaction {
+            compactionSummary(compaction)
+        } else if let step {
+            stepSummary(step, now: now)
+        } else {
+            counted(now: now)
+        }
     }
 
     /// The same words as the web for this push, with the elapsed time the node sent.
@@ -10202,6 +10268,7 @@ struct WorkLine: View, Equatable {
     }
 
     private func label(now: Date, short: Bool) -> String {
+        if let retryLabel { return retryLabel }
         if accepting { return String(localized: "Processing…") }
         if let compaction {
             let took = compaction.compactDuration
@@ -10644,6 +10711,9 @@ final class ChatScratch {
         var collaborationRoles = false
         var engineHistoryKey = ""
         var engineHistoryVersion = 0
+        var askedModel: String? = nil
+        var replyModelAgent: String? = nil
+        var activeModelFallback: ModelRefusal? = nil
     }
     #if canImport(PersonaAgentSwitch)
     /// Next oldest `engine_history` window to load on scroll-up (`EngineTimeline.next`), kept unobserved in scratch.

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"net/http"
 	"path"
 	"slices"
 	"sort"
@@ -17,9 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -52,7 +52,7 @@ import (
 // gives its place back.
 
 const (
-	archivedKey = "assistant.archived"
+	archivedKey = convpins.ArchiveKey
 	relayKey    = "assistant.relay"
 
 	relayMaxHops    = 3                // hops from the user's own message; an answer adds none
@@ -76,9 +76,10 @@ type convArchived struct {
 	By        string    `json:"by"` // user | assistant
 }
 type archiveBook struct {
-	mu     sync.Mutex
-	loaded bool
-	m      map[string]*convArchived // by session id
+	projects convproject.Book // each conversation's knowledge-base project (#31854), under its own lock
+	mu       sync.Mutex
+	loaded   bool
+	m        map[string]*convArchived // by session id
 }
 
 // archivedLocked reads the set once; b.mu is held. A failed read leaves it unloaded (nothing is saved over it).
@@ -129,10 +130,10 @@ func (s *Service) isArchived(id string) bool {
 	return rows[id] != nil
 }
 
-var errArchiveMain = i18n.Err("assistant-conversations.archive_main")
+var errArchiveMain = convpins.ErrArchiveMain
 
 // errArchiveBackground: the background supervisor is built in and stays listed (supervise_background.go).
-var errArchiveBackground = i18n.Err("assistant-conversations.archive_background_supervisor")
+var errArchiveBackground = convpins.ErrArchiveBackground
 
 // setArchived archives (on) or brings back a conversation; by is who did it. It reports whether anything changed.
 func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, by string) (bool, error) {
@@ -143,17 +144,16 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 	if on && s.settings(ctx).Main == id {
 		return false, errArchiveMain
 	}
-	var changed, ended bool
-	var before []string
+	var changed, ended, pinChanged bool
 	var next map[string]*convArchived
-	_, err := s.updateSettingsSave(ctx, func(v *Settings) error {
+	_, err := s.updateProfile(ctx, func(v *Settings, write settings.ProfileEdit) error {
 		if on && v.Main == id {
 			return errArchiveMain
 		}
 		if on && v.BackgroundSupervisor == id {
 			return errArchiveBackground
 		}
-		rows, err := s.archiveSnapshot(ctx)
+		rows, err := convpins.Archives[convArchived](ctx, write, machine, id, s.sameMachine)
 		if err != nil {
 			return err
 		}
@@ -170,42 +170,40 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 		}
 		// An old archive restored for the first time must also come back unpinned.
 		ended = (on || was) && slices.Contains(v.Leaders, id)
+		pinChanged = (on || was) && convpins.DropPin(&v.PinnedConversations, id)
 		if ended {
 			d, _, loaded := s.directionSnapshot(ctx, id)
 			if !loaded || d.Outside != nil {
 				return errDirectionUnavailable
 			}
-			before = v.Leaders
-			v.Leaders = slices.DeleteFunc(slices.Clone(before), func(l string) bool { return l == id })
+			convpins.End(&v.Leaders, id)
 		}
 		return nil
-	}, func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
-		if ended {
-			if err := w.Put(ctx, map[string]any{settingsKey: profile, archivedKey: next}); err != nil {
-				return err
-			}
-			s.directionRolesChanged(ctx, before, profile.Value().Leaders)
-		} else if changed {
-			// The admission decision used Main and Leaders. Check that row without rewriting it.
-			if err := w.Put(ctx, map[string]any{archivedKey: next}); err != nil {
-				return err
-			}
-		}
+	}, profileEditOptions{save: func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
+		err := convpins.SaveArchive(ctx, w, profile, next, changed, ended || pinChanged)
 		s.archived.mu.Lock()
-		s.archived.m = next
+		if err == nil {
+			s.archived.m = next
+		}
+		s.archived.loaded = err == nil
 		s.archived.mu.Unlock()
-		return nil
-	})
+		return err
+	}})
 	if err != nil {
 		return false, err
+	}
+	if on && !ended {
+		if err := s.supervisors(ctx).EndSpaceConversation(ctx, id, "archived"); err != nil {
+			return changed, err
+		}
 	}
 	if ended {
 		s.finishEndedDirection(context.WithoutCancel(ctx), id)
 		s.settingsChanged(ctx)
 	}
-	if changed {
+	if changed || pinChanged {
 		s.invalidateSpaceCatalog()
-		if on {
+		if changed && on {
 			s.afterConversationArchived(ctx, machine, id)
 		}
 		s.publish(ctx)
@@ -238,30 +236,10 @@ func (s *Service) unarchiveOnSend(machine, id string) bool {
 
 // archiveRoutes: POST /api/v1/assistant/conversations/{id}/archive and …/unarchive.
 func (s *Service) archiveRoutes() {
-	for _, op := range []struct {
-		path string
-		on   bool
-	}{{"archive", true}, {"unarchive", false}} {
-		s.handle("POST /api/v1/assistant/conversations/{id}/"+op.path, func(w http.ResponseWriter, r *http.Request) {
-			id := r.PathValue("id")
-			if !validSessionID(id) {
-				apierr.Write(w, http.StatusBadRequest, errors.New("invalid conversation id"))
-				return
-			}
-			machine := s.directionMachine(r.Context(), s.settings(r.Context()), id)
-			if _, err := s.setArchived(r.Context(), machine, id, op.on, titleByUser); err != nil {
-				status := http.StatusInternalServerError
-				if errors.Is(err, settings.ErrProfileConflict) {
-					status = http.StatusConflict
-				} else if errors.Is(err, errArchiveMain) || errors.Is(err, errArchiveBackground) {
-					status = http.StatusBadRequest
-				}
-				apierr.Write(w, status, err)
-				return
-			}
-			apierr.WriteJSON(w, map[string]any{"ok": true, "archived": op.on})
-		})
-	}
+	convpins.ArchiveRoutes(s.handle, validSessionID, func(ctx context.Context, id string, on bool) error {
+		_, err := s.setArchived(ctx, s.directionMachine(ctx, s.settings(ctx), id), id, on, titleByUser)
+		return err
+	})
 }
 
 var sessionIDRe = lazyre.New(`^[A-Za-z0-9._-]{1,128}$`)
@@ -823,7 +801,7 @@ func (s *Service) relayRouteFor(ctx context.Context, self string) relayRoute {
 	if cfg.Main == "" || cfg.Main != self {
 		return relayRoute{}
 	}
-	return relayRoute{fromMain: true, leaders: slices.Clone(cfg.Leaders)}
+	return relayRoute{fromMain: true, leaders: s.supervisors(ctx).ActiveIDs(ctx)}
 }
 
 // relayAllowed checks the hop and rate limits for a message from → to and counts it when allowed. It returns the
@@ -1607,7 +1585,9 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		if c.Agent == "codex" {
 			marks = append(marks, "codex")
 		}
-		if sp := spaceOf(c); sp != callerSpace {
+		if seat, ok := s.activeSupervisor(ctx, c.SessionID); ok && seat.IsSpace() {
+			marks = append(marks, "leader", "space:"+seat.Space)
+		} else if sp := spaceOf(c); sp != callerSpace {
 			marks = append(marks, "space:"+cmp.Or(sp, "main"))
 		}
 		fmt.Fprintf(&b, "- %s 「%s」", c.SessionID, name)
@@ -1616,6 +1596,9 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		}
 		if c.Tags != nil && len(*c.Tags) > 0 {
 			fmt.Fprintf(&b, " · tags: %s", strings.Join(*c.Tags, ", "))
+		}
+		if p := s.archived.projects.Project(ctx, s.store(), c.SessionID); p != "" {
+			fmt.Fprintf(&b, " · project: %s", p)
 		}
 		if !c.UpdatedAt.IsZero() {
 			fmt.Fprintf(&b, " · last active %s (%s)", c.UpdatedAt.In(loc).Format("01-02 15:04"), ago(c.UpdatedAt))
@@ -1695,7 +1678,7 @@ func (s *Service) toolConversationRename(ctx context.Context, self string, args 
 	if c.SessionID == s.settings(ctx).Main {
 		return "", errors.New("the main conversation is always shown as 主对话: it has no title to change")
 	}
-	if s.isLeader(ctx, c.SessionID) {
+	if seat, _ := s.activeSupervisor(ctx, c.SessionID); seat.IsDirection() {
 		if d := s.directionOf(c.SessionID); d != nil && d.NameBy == directionByUser && !a.UserAsked {
 			return "", errors.New("the user named this direction themselves: rename it only when they ask you to, and then pass user_asked")
 		}
@@ -2170,6 +2153,9 @@ func (s *Service) queuedFor(id string) int {
 func (s *Service) selfSpace(ctx context.Context, self string) (string, bool) {
 	if self == "" {
 		return "", true
+	}
+	if seat, _ := s.activeSupervisor(ctx, self); seat.IsSpace() {
+		return seat.Space, true
 	}
 	machine := s.directionMachine(ctx, s.settings(ctx), self)
 	c, ok := s.callerSpaceSession(ctx, machine, self)

@@ -93,7 +93,7 @@ export async function keepPin(s: Session, pinned: boolean): Promise<boolean> {
 /** The pin row under the strip, while the conversation keeps a pick of its own on the hub. */
 export function PinRow({ pinned, busy, onChange }: { pinned: boolean; busy: boolean; onChange: (pinned: boolean) => void }) {
   return (
-    <label data-testid="panel-pin" className="flex min-w-0 cursor-pointer items-start gap-2 border-b border-line px-3.5 py-2 text-[12px] leading-[1.45] text-ink-2">
+    <label data-testid="panel-pin" className="flex min-w-0 cursor-pointer items-start gap-2 border-b border-line px-3.5 py-2 text-label leading-[1.45] text-ink-2">
       <input type="checkbox" className="mt-0.5 shrink-0" data-testid="panel-pin-toggle" checked={pinned} disabled={busy}
         onChange={(e) => onChange(e.target.checked)} />
       <span className="min-w-0">
@@ -137,7 +137,7 @@ export function PickStrip({ chat, setup, named, onBack }: PickStripProps) {
   // the main chat and the new one go back to the default; another chat's pick is undone (it then keeps what it runs)
   const back = chat.session && !(chat.followsDefault ?? chat.isMain) ? t("chat-modelpill.undo_pick") : t("chat-modelpill.follow_default");
   return (
-    <div data-pick-strip={setup.source} className="flex min-w-0 items-baseline gap-2 border-b border-line px-3.5 py-2 text-[12px] leading-[1.45] text-ink-2">
+    <div data-pick-strip={setup.source} className="flex min-w-0 items-baseline gap-2 border-b border-line px-3.5 py-2 text-label leading-[1.45] text-ink-2">
       <span className="min-w-0 flex-1 break-words">{text}</span>
       {setup.source === "pick" && onBack && (
         <button type="button" onClick={onBack} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
@@ -390,7 +390,7 @@ function ComputerMenuButton({
         }}
         className={cx(
           "inline-flex min-w-0 items-center rounded-control border border-line bg-surface text-ink transition-colors duration-150 outline-none enabled:hover:bg-hover-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50",
-          size === "sm" ? "max-w-[65%] gap-1.5 px-2 py-0.5 text-xs" : "flex-1 gap-2 px-2.5 py-1.5 text-sm",
+          size === "sm" ? "max-w-[65%] gap-1.5 px-2 py-0.5 text-xs" : "flex-1 gap-2 px-2.5 py-1.5 text-meta",
         )}
       >
         <span aria-hidden className={cx("size-2 shrink-0 rounded-full", selected?.online ? "bg-green" : "bg-ink-3/50")} />
@@ -1043,6 +1043,12 @@ function AssistantModelPanelView({
 
   const activeQuotaTarget: QuotaTargets = [inspected.display, state.current];
   const switchDisplayName = destination ? switchSummary(destination) : named || switchPick?.launcher || "";
+  // The sentence stays one entry, as i18n/rich keeps it, split around the name here: importing rich would add its chunk
+  // to this panel's preload list on the first screen.
+  const [switchLead, switchTail = ""] = t(crossMachineSwitch ? "chat-modelpanel.switch_computer_explanation" : "chat-modelpanel.switch_next", {
+    name: "\u0000",
+    computer: targetMachineName ?? "",
+  }).split("\u0000");
 
   return ( <>
     {controlledQuotas !== undefined ? (
@@ -1051,16 +1057,15 @@ function AssistantModelPanelView({
       <DefaultQuotasModelPanel {...panelProps} mid={mid} launchers={info?.launchers} active={activeQuotaTarget} />
     )}
     <Dialog open={Boolean(switchPick)} title={t("chat-modelpanel.switch_title")} onClose={cancelSwitch}
-      footer={<><Button disabled={switching} onClick={cancelSwitch}>{t(switchUncertain ? "common.close" : "common.cancel")}</Button><Button disabled={switching || !switchAvailable} busy={switching} onClick={() => void confirmSwitch()}>{t("chat-modelpanel.switch_confirm")}</Button></>}>
-      {destination && <p className="mb-2">{t("chat-modelpanel.switch_retained", { engine: currentEngine })}</p>}
-      <p className="mb-2 font-medium break-words">
-        {crossMachineSwitch
-          ? t("chat-modelpanel.switch_computer_explanation", { name: switchDisplayName, computer: targetMachineName })
-          : t("chat-modelpanel.switch_next", { name: switchDisplayName })}
-      </p>
-      <p>{t("chat-modelpanel.switch_explanation")}</p>
+      footer={<><Button disabled={switching} onClick={cancelSwitch}>{t(switchUncertain ? "common.close" : "common.cancel")}</Button><Button tone="primary" disabled={switching || !switchAvailable} busy={switching} onClick={() => void confirmSwitch()}>{t("chat-modelpanel.switch_confirm")}</Button></>}>
+      <div className="space-y-2 text-meta leading-relaxed text-ink-2">
+        {destination && <p>{t("chat-modelpanel.switch_retained", { engine: currentEngine })}</p>}
+        {/* the connection it switches to is what this asks about: only its name stands out */}
+        <p className="break-words">{switchLead}<span className="font-medium text-ink">{switchDisplayName}</span>{switchTail}</p>
+        <p>{t("chat-modelpanel.switch_explanation")}</p>
+      </div>
       {canChooseMachine && (
-        <div className="mt-3 flex items-center justify-between gap-2 text-sm">
+        <div className="mt-3 flex items-center justify-between gap-2 text-meta">
           <label htmlFor="assistant-switch-computer" className="shrink-0 text-ink-2">{t("chat-modelpanel.switch_computer")}</label>
           <ComputerMenuButton
             id="assistant-switch-computer"
@@ -1081,7 +1086,7 @@ function AssistantModelPanelView({
           />
         </div>
       )}
-      {switchError && <p role="alert" className="text-red">{switchError}</p>}
+      {switchError && <p role="alert" className="mt-3 text-meta text-red">{switchError}</p>}
     </Dialog>
   </> );
 }

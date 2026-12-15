@@ -738,8 +738,8 @@ func loadOfflineUsageCache(deps runDeps, now time.Time) (hubResponse, error) {
 		if resp.CachePath == "" {
 			resp.CachePath = path
 		}
-		dropResetWindows(resp.Accounts, now)
-		dropResetWindows(resp.Details, now)
+		resp.Accounts = dropResetWindows(resp.Accounts, now)
+		resp.Details = dropResetWindows(resp.Details, now)
 		return resp, nil
 	}
 
@@ -827,7 +827,7 @@ func loadOfflineUsageCache(deps runDeps, now time.Time) (hubResponse, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	dropResetWindows(accounts, now)
+	accounts = dropResetWindows(accounts, now)
 
 	checkedAt := now.UTC()
 	if statErr == nil && info != nil {
@@ -842,18 +842,21 @@ func loadOfflineUsageCache(deps runDeps, now time.Time) (hubResponse, error) {
 	}, nil
 }
 
-// dropResetWindows removes the windows whose reset time is at or before now, by the hub's rule
-// (devices.mergeUsageAccounts; the node's liveWindows likewise). The cache keeps samples for days, and a window that
-// has reset since says nothing about the new one, so a full one must not keep its account EXHAUSTED. A 0%-used window
-// stamped with the Unix epoch or earlier has no known reset and stays, without a reset time. An account stays even
-// when none of its windows is left, so status and check still list it (with no window data, UNKNOWN).
-func dropResetWindows(accounts []usageAccountWire, now time.Time) {
-	for i := range accounts {
-		if len(accounts[i].Windows) == 0 {
+// dropResetWindows drops the windows whose reset time is at or before now, then the accounts left with none, by
+// the hub's rule (devices.mergeUsageAccounts; the node's liveWindows likewise). The cache keeps samples for days, and a
+// window that has reset since says nothing about the new one, so a full one must not keep its account EXHAUSTED. A
+// 0%-used window stamped with the Unix epoch or earlier has no known reset and stays, without a reset time. As on the
+// hub, an account with a balance stays when its windows are gone. An account cached with no window at all is left as
+// it was. It filters accounts in place.
+func dropResetWindows(accounts []usageAccountWire, now time.Time) []usageAccountWire {
+	out := accounts[:0]
+	for _, acct := range accounts {
+		if len(acct.Windows) == 0 {
+			out = append(out, acct)
 			continue
 		}
-		live := make([]proto.UsageWindow, 0, len(accounts[i].Windows))
-		for _, w := range accounts[i].Windows {
+		live := make([]proto.UsageWindow, 0, len(acct.Windows))
+		for _, w := range acct.Windows {
 			if w.ResetsAt != nil && w.UsedPercent == 0 && w.ResetsAt.Unix() <= 0 {
 				w.ResetsAt = nil
 			}
@@ -862,6 +865,11 @@ func dropResetWindows(accounts []usageAccountWire, now time.Time) {
 			}
 			live = append(live, w)
 		}
-		accounts[i].Windows = live
+		if len(live) == 0 && acct.Balance == nil {
+			continue
+		}
+		acct.Windows = live
+		out = append(out, acct)
 	}
+	return out
 }

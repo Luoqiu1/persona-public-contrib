@@ -725,7 +725,7 @@ func codexCacheWithResetWindow(now time.Time, launcher string) proto.UsageNodeAc
 
 // The node keeps its samples in the cache for days, so the cache holds windows that have reset since. Like the hub
 // and the node, the cache path drops them: the Codex account reads as its weekly window, and an account whose only
-// window reset at now stays listed with no window data, UNKNOWN and not usable.
+// window reset at now is dropped, as the hub drops it.
 func TestOfflineNodeCacheDropsWindowsThatHaveReset(t *testing.T) {
 	now := fixedNow()
 	home := t.TempDir()
@@ -755,8 +755,8 @@ func TestOfflineNodeCacheDropsWindowsThatHaveReset(t *testing.T) {
 	if !errors.Is(err, ErrUnavailable) || len(payload.Results) != 1 {
 		t.Fatalf("check claude: err=%v results=%+v", err, payload.Results)
 	}
-	if got := payload.Results[0]; got.Verdict != verdictUnknown || got.Usable || got.Account != "Claude Max" || got.TightestWindow != nil {
-		t.Fatalf("an account whose only window has reset should stay listed as UNKNOWN: %+v", got)
+	if got := payload.Results[0]; got.Verdict != verdictUnknown || got.Usable || got.Account != "" || got.TightestWindow != nil {
+		t.Fatalf("an account whose only window has reset should be gone, leaving claude UNKNOWN: %+v", got)
 	}
 
 	var out bytes.Buffer
@@ -764,14 +764,14 @@ func TestOfflineNodeCacheDropsWindowsThatHaveReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	if strings.Contains(text, "100% used") || strings.Contains(text, "(now)") ||
-		!strings.Contains(text, "60% left") || !strings.Contains(text, "(no window data)") {
+	if strings.Contains(text, "100% used") || strings.Contains(text, "(now)") || strings.Contains(text, "Claude Max") ||
+		!strings.Contains(text, "60% left") {
 		t.Fatalf("status still lists a window that has reset:\n%s", text)
 	}
 }
 
-// A cache in the hub's response shape gets the same rule, accounts and details alike. A 0%-used window stamped with
-// the Unix epoch has no known reset and stays, as on the hub.
+// A cache in the hub's response shape gets the same rule, accounts and details alike. As on the hub, a 0%-used window
+// stamped with the Unix epoch has no known reset and stays, and an account with a balance stays without windows.
 func TestOfflineHubShapeCacheDropsWindowsThatHaveReset(t *testing.T) {
 	now := fixedNow()
 	home := t.TempDir()
@@ -798,10 +798,19 @@ func TestOfflineHubShapeCacheDropsWindowsThatHaveReset(t *testing.T) {
 			{Label: "7d", WindowMinutes: 10080, UsedPercent: 30, ResetsAt: ptrTime(now.Add(48 * time.Hour))},
 		},
 	}
+	relay := usageAccountWire{
+		ID:        "relay-cached",
+		Provider:  "claude",
+		Name:      "Relay",
+		Launchers: []string{"claude-relay"},
+		SampledAt: ptrTime(now.Add(-30 * time.Minute)),
+		Balance:   &proto.UsageBalance{Amount: "12.50", Currency: "USD"},
+		Windows:   []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 100, ResetsAt: ptrTime(now.Add(-10 * time.Minute))}},
+	}
 	writeUsageCacheFile(t, home, hubResponse{
 		CheckedAt: ptrTime(now.Add(-30 * time.Minute)),
-		Accounts:  []usageAccountWire{agy, codex},
-		Details:   []usageAccountWire{agy, codex},
+		Accounts:  []usageAccountWire{agy, codex, relay},
+		Details:   []usageAccountWire{agy, codex, relay},
 	})
 	deps := testDeps(home, now, nil)
 
@@ -824,32 +833,41 @@ func TestOfflineHubShapeCacheDropsWindowsThatHaveReset(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &details); err != nil {
 		t.Fatalf("invalid details json: %v\n%s", err, out.String())
 	}
-	want := map[string]string{"agy-cached": "Gemini Models/5h", "codex-cached": "/7d"}
-	if len(details.Accounts) != 2 {
+	want := map[string]string{"agy-cached": "Gemini Models/5h", "codex-cached": "/7d", "relay-cached": ""}
+	if len(details.Accounts) != len(want) {
 		t.Fatalf("unexpected details accounts: %+v", details.Accounts)
 	}
 	for _, acct := range details.Accounts {
-		if len(acct.Windows) != 1 || acct.Windows[0].Model+"/"+acct.Windows[0].Label != want[acct.ID] {
-			t.Fatalf("%s should keep only its live %s window, got %+v", acct.ID, want[acct.ID], acct.Windows)
+		got := ""
+		for _, w := range acct.Windows {
+			got += w.Model + "/" + w.Label
+		}
+		if got != want[acct.ID] {
+			t.Fatalf("%s should keep only its live windows %q, got %+v", acct.ID, want[acct.ID], acct.Windows)
 		}
 		if acct.ID == "agy-cached" && (acct.Windows[0].ResetsAt != nil || acct.ModelGroups[0].Status != verdictOK) {
 			t.Fatalf("the untouched epoch-stamped Gemini window should read OK with no reset: %+v", acct.ModelGroups)
 		}
 	}
 	for _, list := range [][]usageAccountWire{details.Raw.Accounts, details.Raw.Details} {
-		if len(list) != 2 {
+		if len(list) != len(want) {
 			t.Fatalf("unexpected raw accounts: %+v", list)
 		}
 		for _, acct := range list {
-			if len(acct.Windows) != 1 || (acct.Windows[0].ResetsAt != nil && !acct.Windows[0].ResetsAt.After(now)) {
-				t.Fatalf("raw %s should keep only its live window, got %+v", acct.ID, acct.Windows)
+			got := ""
+			for _, w := range acct.Windows {
+				got += w.Model + "/" + w.Label
+			}
+			if got != want[acct.ID] {
+				t.Fatalf("raw %s should keep only its live windows %q, got %+v", acct.ID, want[acct.ID], acct.Windows)
 			}
 		}
 	}
 }
 
 // A hub that has just started answers with no accounts, and quota shows the cache instead: its reset windows are
-// dropped there too, while live launcher health still applies.
+// dropped there too, while live launcher health still applies. A cache with nothing live left leaves the hub's empty
+// answer standing.
 func TestColdStartCacheFallbackDropsWindowsThatHaveReset(t *testing.T) {
 	now := fixedNow()
 	tokenFile := writeTempToken(t, "tok-cold-start-reset-fixture")
@@ -866,19 +884,27 @@ func TestColdStartCacheFallbackDropsWindowsThatHaveReset(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+	args := []string{"check", "codex-main", "--hub", srv.URL, "--token-file", tokenFile, "--json"}
 
 	home := t.TempDir()
 	writeUsageCacheFile(t, home, map[string]proto.UsageNodeAccount{
 		"codex-home": codexCacheWithResetWindow(now, "codex-main"),
 	})
-	deps := testDeps(home, now, nil)
-
-	payload, err := runCheckJSON(t, []string{"check", "codex-main", "--hub", srv.URL, "--token-file", tokenFile, "--json"}, deps)
+	payload, err := runCheckJSON(t, args, testDeps(home, now, nil))
 	if err != nil || payload.Source != "offline_cache" || len(payload.Results) != 1 {
 		t.Fatalf("cold-start check: err=%v payload=%+v", err, payload)
 	}
 	if got := payload.Results[0]; got.Verdict != verdictOK || !got.HealthOK || got.TightestWindow == nil || *got.TightestWindow != "7d" {
 		t.Fatalf("a 5h window that reset an hour ago still decides the cold-start verdict: %+v", got)
+	}
+
+	allResetHome := t.TempDir()
+	allReset := codexCacheWithResetWindow(now, "codex-main")
+	allReset.Windows = allReset.Windows[:1]
+	writeUsageCacheFile(t, allResetHome, map[string]proto.UsageNodeAccount{"codex-home": allReset})
+	payload, err = runCheckJSON(t, args, testDeps(allResetHome, now, nil))
+	if !errors.Is(err, ErrUnavailable) || payload.Source != "hub" || len(payload.Results) != 1 || payload.Results[0].Verdict != verdictUnknown {
+		t.Fatalf("a cache whose windows have all reset should leave the hub's empty answer: err=%v payload=%+v", err, payload)
 	}
 }
 

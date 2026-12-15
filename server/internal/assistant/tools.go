@@ -1311,7 +1311,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			dispatch.Workspace.Space == callerSpace && s.canonical(am.ID) == s.canonical(dispatch.Machine) &&
 			s.canonical(am.ID) == s.canonical(machine) && s.verifiedOwnerRequestTurn(ctx, machine, self)
 		if !internalSpaceStart {
-			if ok, outcome, err := s.confirmOutbound(ctx, machine, self, name, a.Prompt, where+"\n\n"+a.Prompt, withoutSecretEnv(args)); err != nil {
+			target := ""
+			if dispatch.scratchWorkspace() && am.ID == machine && callerSpace == "" && identity.SpaceAt(a.Cwd) == "" {
+				target = machine
+			}
+			if ok, outcome, err := s.confirmOutboundTo(ctx, machine, self, target, "", false, name, a.Prompt, where+"\n\n"+a.Prompt, withoutSecretEnv(args)); err != nil {
 				return "", err
 			} else if !ok {
 				return outboundNotDone(outcome, "The user declined on the phone: no agent was started.", "no agent was started"), nil
@@ -2225,7 +2229,7 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 	// Manager-owned ask_user cards answered through Action (the phone bridge and direct action calls) also record the
 	// task decision and clear/wake the task's owner wait; the entries ledger above is recorded strictly here, so only
 	// the todo-decision half runs. The fleet resolve path calls cardDecisions from InteractionResolved.
-	s.recordCardTodoDecisions(ctx, q.ix, r)
+	s.recordCardTodoDecisions(ctx, q.ix, r, "resolved")
 	if !r.Cancel {
 		s.ownerHeard(q.ix.SessionID) // the owner's answer is their word in that conversation (ownerHeard)
 	}

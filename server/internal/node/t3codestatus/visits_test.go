@@ -227,7 +227,7 @@ func TestVisitsAreReadAgainWhenARunChangesOrAfterAWhile(t *testing.T) {
 			t.Fatalf("%s: %d reads of the database, want %d", step, reads, wantReads)
 		}
 	}
-	aWhile := func() { v.at = v.at.Add(-Every) }
+	aWhile := func() { v.at = v.at.Add(-every) }
 	want("first read", 1, true, false, false)
 
 	// thr-2 is read in T3 Code, which changes nothing the list says: not read again at once…

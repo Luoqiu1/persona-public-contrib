@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-// Every is how often Visits reads the threads' read watermarks while their runs and statuses stay the same: with the
+// every is how often Visits reads the threads' read watermarks while their runs and statuses stay the same: with the
 // bridge's poll, the longest a thread read in T3 Code stays Unread in Persona.
-var Every = 10 * time.Second
+const every = 10 * time.Second
 
 // visitsQuery is, of the runs %s (SQL strings) that ended, each one's end and its thread's read watermark, for
 // threads that were visited. A thread whose record is not JSON is left out, not the read's failure.
@@ -26,7 +26,7 @@ const visitsQuery = `SELECT r.run_id AS runId, r.completed_at AS endedAt, ` +
 // value has read none. One goroutine uses it, the bridge's refresh.
 type Visits struct {
 	key    string          // the listed runs and their threads' statuses at the last read tried
-	at     time.Time       // when that read was tried: the same list is read again only after Every
+	at     time.Time       // when that read was tried: the same list is read again only after every
 	read   map[string]bool // the runs the last read that worked found read
 	failed string          // the last read's failure, said once
 }
@@ -37,10 +37,10 @@ func (v *Visits) Read(run string) bool {
 }
 
 // Refresh reads from T3 Code's state database which of runs were read, when the list changed since the last read
-// tried or Every passed. runs are the listed threads' latest runs ("" for a thread that has none) and statuses their
+// tried or every passed. runs are the listed threads' latest runs ("" for a thread that has none) and statuses their
 // threads' statuses, in the same order. rows answers a read-only query of the database as sqlite3's JSON rows; the
 // query is one line and goes to sqlite3 on its input, a list of run ids being long for an argument. A read that fails
-// is said to logf once, keeps what the last one found, and is tried again on the next change or after Every.
+// is said to logf once, keeps what the last one found, and is tried again on the next change or after every.
 func (v *Visits) Refresh(ctx context.Context, runs, statuses []string,
 	rows func(ctx context.Context, query string) (json.RawMessage, error), logf func(string, ...any)) {
 	var key strings.Builder
@@ -50,7 +50,7 @@ func (v *Visits) Refresh(ctx context.Context, runs, statuses []string,
 		}
 	}
 	k, now := key.String(), time.Now()
-	if k == "" || k == v.key && now.Sub(v.at) < Every {
+	if k == "" || k == v.key && now.Sub(v.at) < every {
 		return
 	}
 	query := visitsQueryOf(runs)

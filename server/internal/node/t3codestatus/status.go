@@ -29,8 +29,8 @@
 // earlier read found read stay read, every other run is listed as before.
 //
 // A visit changes nothing t3_thread_list answers. So the database is read again whenever a listed thread's latest run
-// or status changed, and otherwise every Every. What was read stands for the runs it named: a run that ended since is
-// never taken as read from an older watermark, also while a read fails.
+// or status changed, and otherwise every 10 seconds. What was read stands for the runs it named: a run that ended
+// since is never taken as read from an older watermark, also while a read fails.
 //
 //persona:layer library
 package t3codestatus

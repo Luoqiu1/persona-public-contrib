@@ -754,10 +754,7 @@ func mapT3CodeThread(th t3codeThreadListed, p t3codeProject) (map[string]any, st
 		return nil, ""
 	}
 	cwd := strings.TrimSpace(p.WorkspaceRoot)
-	title := strings.TrimSpace(th.Title)
-	if title == "" {
-		title = firstOf(strings.TrimSpace(p.Title), filepath.Base(cwd), "T3 Code")
-	}
+	title := firstOf(strings.TrimSpace(th.Title), strings.TrimSpace(p.Title), filepath.Base(cwd), "T3 Code")
 	updated := time.Now().UTC()
 	if t, err := time.Parse(time.RFC3339Nano, th.UpdatedAt); err == nil {
 		updated = t.UTC()

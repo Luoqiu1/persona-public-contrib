@@ -208,10 +208,14 @@ func TestT3CodeRefusesALauncherItHasNoProviderFor(t *testing.T) {
 // so the node tells it, and it sends the visit with a session of its own, revoked when the bridge stops.
 func TestT3CodeThreadSeenInPersonaIsVisitedInT3Code(t *testing.T) {
 	f := newFakeT3Code(t)
-	f.threads = []map[string]any{{"threadId": "thr-1", "projectId": "proj-1", "title": "A thread", "status": "completed", "itemCount": 4}}
+	f.threads = []map[string]any{{"threadId": "thr-1", "projectId": "proj-1", "title": "A thread", "status": "completed", "itemCount": 4},
+		{"threadId": "thr-gone", "projectId": "proj-1", "title": "Deleted in T3 Code since", "status": "completed", "itemCount": 4}}
 	n := startT3CodeTitles(t, f)
 	if _, err := nodeCall(t, n, "session.seen", map[string]any{"session_id": "t3code-thr-1"}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := nodeCall(t, n, "session.seen", map[string]any{"session_id": "t3code-thr-gone"}); err == nil {
+		t.Fatal("a visit T3 Code refused (the thread is gone there) was answered as done") // the manager logs the error
 	}
 	if got := f.seen.Threads(); !slices.Equal(got, []string{"thr-1"}) || f.seen.Live() != 1 {
 		t.Fatalf("visited in T3 Code: %q with %d sessions, want thr-1 with one", got, f.seen.Live())

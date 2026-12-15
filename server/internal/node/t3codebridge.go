@@ -784,5 +784,8 @@ func mapT3CodeThread(th t3codeThreadListed, p t3codeProject) (map[string]any, st
 	if th.effort != "" {
 		row["effort"] = th.effort
 	}
+	if th.Settled { // settled in T3 Code (by its owner or by T3 Code) until its next turn: it asks nothing (#32482)
+		row["asks_read"] = true
+	}
 	return row, sid
 }

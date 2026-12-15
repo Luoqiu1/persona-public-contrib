@@ -479,6 +479,11 @@
   "labs.review_report": "Clearer task reviews",
   "labs.sidebar_keep_place": "Keep the sidebar in place",
   "labs.code_projects": "Code projects",
+  "labs.focused_directions": "Focus on active directions",
+  "labs.task_detail_tabs": "Tabs in task details",
+  "labs.rpg_role_icons": "RPG pixel role icons",
+  "labs.main_context_menu": "Group main chat context controls under Context",
+  "labs.workspace_checkpoint_rewind": "Workspace checkpoint rewind",
   "labs.timeline_highlights": "Highlights on the chat timeline",
   "labs.agents_highlights": "Agents Highlights",
   "labs.visual_answers_density": "Visual answer detail",
@@ -497,5 +502,6 @@
   "discovered_opt_in_source_shell_path": "shell/PATH",
   "discovered_opt_in_source_desktop_app": "desktop app",
   "title_cross_space_borrow": "Let the main conversation borrow from private spaces",
-  "change_cross_space_borrow": "“Let the main conversation borrow from private spaces”: {before} → {after}"
+  "change_cross_space_borrow": "“Let the main conversation borrow from private spaces”: {before} → {after}",
+  "title_rework_escalation": "Escalate the model on rework"
 }

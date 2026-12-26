@@ -1432,7 +1432,7 @@ function ModelRow({ m, showEffort, isDefault, onChange, onDefault }: { m: FormMo
                 type="button"
                 onClick={() => onChange({ reported_model: "", reported_model_manual: true })}
                 aria-label={t("settings-providerwizard.reported_model_clear", { id: m.id })}
-                className="touch-hit shrink-0 whitespace-nowrap rounded-chip px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-hover hover:text-ink"
+                className="touch-hit shrink-0 whitespace-nowrap rounded-chip px-1.5 py-0.5 text-submeta text-ink-3 hover:bg-hover hover:text-ink"
               >
                 {t("settings-providerwizard.clear")}
               </button>

@@ -113,7 +113,7 @@ func TestCleanBackgroundHeldAndRowExtras(t *testing.T) {
 	}
 }
 
-func TestLineageOutermostEnvWriteCLIsAndBackgroundHelpers(t *testing.T) {
+func TestLineageOutermostEnvAndBackgroundHelpers(t *testing.T) {
 	parents := map[int]int{40: 30, 30: 20, 20: 10, 10: 1}
 	parent := func(pid int) (int, error) { return parents[pid], nil }
 	line := Lineage(40, 64, parent)
@@ -129,20 +129,6 @@ func TestLineageOutermostEnvWriteCLIsAndBackgroundHelpers(t *testing.T) {
 	}
 	if id, ok := FirstMapMatch(line, map[int]string{30: "mid", 10: "root"}); !ok || id != "mid" {
 		t.Fatalf("FirstMapMatch = %q %v", id, ok)
-	}
-	bin := filepath.Join(t.TempDir(), "bin")
-	_ = os.MkdirAll(bin, 0o755)
-	_ = os.WriteFile(filepath.Join(bin, "keep"), []byte("#!/bin/sh\necho keep\n"), 0o755)
-	WriteCLIs(bin, "/opt/personad", map[string]string{"ex": "example"}, func(s string) string { return s })
-	if b, err := os.ReadFile(filepath.Join(bin, "ex")); err != nil || !strings.Contains(string(b), "tool --cli example") {
-		t.Fatalf("WriteCLIs ex = %q %v", b, err)
-	}
-	WriteCLIs(bin, "/opt/personad", nil, func(s string) string { return s })
-	if _, err := os.Stat(filepath.Join(bin, "ex")); !os.IsNotExist(err) {
-		t.Fatalf("stale wrapper stayed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(bin, "keep")); err != nil {
-		t.Fatalf("unrelated file removed: %v", err)
 	}
 	at := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
 	s := &proto.Session{Status: proto.StatusIdle, Background: []proto.BackgroundTask{
@@ -252,42 +238,6 @@ func TestRuntimeFileRuleScopeHardening(t *testing.T) {
 				t.Fatalf("FileRuleScope(%s) = %q, want %q", tc.input, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestQueuedAfterReply(t *testing.T) {
-	queued, replied := int64(-1), false
-	steps := []struct {
-		typ, meta, sidechain string
-		at                   int64
-		queued               int64
-		replied              bool
-	}{
-		{`"user"`, "", "", 0, -1, false},          // a prompt
-		{`"user"`, "true", "", 10, -1, false},     // its context: no reply yet
-		{`"assistant"`, "", "", 20, -1, true},     // the reply
-		{`"assistant"`, "", "true", 30, -1, true}, // a subagent's line changes nothing
-		{`"system"`, "", "", 40, -1, true},        // bookkeeping
-		{`"user"`, "true", "", 50, 50, true},      // queued after the reply
-		{`"user"`, "true", "", 60, 50, true},      // more of it: still from the first
-		{`"system"`, "", "", 70, 50, true},        // bookkeeping chained after it
-		{`"user"`, "", "", 80, -1, false},         // the next prompt answers nothing yet
-		{`"assistant"`, "", "", 90, -1, true},     // its reply
-		{`"user"`, "", "", 100, -1, false},        // a tool's result
-		{`"user"`, "true", "", 110, -1, false},    // meta after it: a reply would answer both
-	}
-	for i, s := range steps {
-		e := map[string]json.RawMessage{"type": json.RawMessage(s.typ)}
-		if s.meta != "" {
-			e["isMeta"] = json.RawMessage(s.meta)
-		}
-		if s.sidechain != "" {
-			e["isSidechain"] = json.RawMessage(s.sidechain)
-		}
-		queued, replied = QueuedAfterReply(e, s.at, queued, replied)
-		if queued != s.queued || replied != s.replied {
-			t.Fatalf("step %d: queued %d replied %v, want %d %v", i, queued, replied, s.queued, s.replied)
-		}
 	}
 }
 

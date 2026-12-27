@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -254,39 +253,6 @@ func CleanLauncherModels(in []proto.AgentModel, maxModels, maxText int, clip fun
 		models = append(models, m)
 	}
 	return models
-}
-
-// CLIMark is written into every connector wrapper on the assistant's PATH so stale wrappers can be removed
-// without touching plugin gate commands.
-const CLIMark = "# a connector's command line, on the assistant's PATH while it is signed in (node/clicall.go)"
-
-// WriteCLIs writes the signed-in connectors' command wrappers into bin and removes wrappers whose connector is gone.
-func WriteCLIs(bin, nodeBin string, clis map[string]string, shellQuote func(string) string) {
-	want := map[string]string{}
-	for name, id := range clis {
-		want[name] = "#!/bin/sh\n" + CLIMark + "\nexec " + shellQuote(nodeBin) + " tool --cli " + shellQuote(id) + " \"$@\"\n"
-	}
-	entries, _ := os.ReadDir(bin)
-	for _, e := range entries {
-		if _, keep := want[e.Name()]; keep {
-			continue
-		}
-		p := filepath.Join(bin, e.Name())
-		if b, err := os.ReadFile(p); err == nil && (strings.Contains(string(b), CLIMark) || strings.Contains(string(b), "Telegram through the hub")) {
-			_ = os.Remove(p)
-		}
-	}
-	if len(want) == 0 {
-		return
-	}
-	_ = os.MkdirAll(bin, 0o755)
-	for name, wrapper := range want {
-		p := filepath.Join(bin, name)
-		if cur, err := os.ReadFile(p); err == nil && string(cur) == wrapper {
-			continue
-		}
-		_ = os.WriteFile(p, []byte(wrapper), 0o755)
-	}
 }
 
 // UnheldBackgroundEndTimes collects shell/monitor background tasks of a resting runtime session that are no longer

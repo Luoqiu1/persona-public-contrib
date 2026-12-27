@@ -17,9 +17,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/nodecmd/localrpc"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -1083,6 +1085,41 @@ func (n *Node) verifiedCodexPaneCaller(ctx context.Context, line []int, reqPane,
 			return id
 		}
 	}
+	// HiShell denies other processes' environ. Classic herdr may report only
+	// the shell PID (tty_nr is zero), even with Codex running in the pane.
+	if osproc.IsHarmonyOS() && n.hosts != nil {
+		lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return n.harmonyCodexCaller(reqPane, thread, claimed, func(pane string) bool {
+			h, ref, err := n.paneHost(pane)
+			classic, ok := h.(*herdrHost)
+			if err != nil || !ok {
+				return false
+			}
+			return classic.MatchesShellLineage(lookup, ref.ID, line, nodeLineage(), agentExecutableOnDisk("codex"), processExecPath)
+		})
+	}
+	return ""
+}
+
+// Restrict the fallback to a live Codex binding, never a cached pane, and
+// check again after the herdr RPC in case the pane changed hands.
+func (n *Node) harmonyCodexCaller(reqPane, thread, claimed string, verify func(string) bool) string {
+	for _, pane := range n.livePanes() {
+		if reqPane != "" && pane != reqPane {
+			continue
+		}
+		id := n.sessionOfPane(pane)
+		if id == "" || (claimed != "" && claimed != id) || !n.codexSessionMatchesThread(id, thread) || n.isAssistantSession(id) {
+			continue
+		}
+		n.mu.Lock()
+		codex := n.agents[id].Agent == "codex"
+		n.mu.Unlock()
+		if codex && verify(pane) && n.sessionOfPane(pane) == id {
+			return id
+		}
+	}
 	return ""
 }
 
@@ -1268,7 +1305,7 @@ func (n *Node) syncAssistantSkills(cwd string) error {
 			syncErr = errors.Join(syncErr, err)
 		}
 	}
-	n.writeCLIs(cwd, n.connectorCLIs(cwd))
+	nodeassistant.WriteCLIs(n.assistantBin(cwd), n.bin, n.connectorCLIs(cwd))
 	return syncErr
 }
 
@@ -1288,10 +1325,4 @@ func (n *Node) assistantBin(cwd string) string {
 		return filepath.Join(n.dir, "assistant-bin")
 	}
 	return filepath.Join(n.dir, "assistant-bins", fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
-}
-
-// writeCLIs puts the signed-in connectors' command lines on the assistant's PATH (personad tool --cli <id>) and takes
-// away those whose connector is not, and the built-in Telegram's tg (personad tg) (#1704).
-func (n *Node) writeCLIs(cwd string, clis map[string]string) {
-	runtimeextras.WriteCLIs(n.assistantBin(cwd), n.bin, clis, shellQuote)
 }

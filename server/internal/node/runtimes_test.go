@@ -744,7 +744,6 @@ func TestPollAgentsPublishesWithoutHerdr(t *testing.T) {
 	n.panePIDs = map[string]panePID{}
 	n.modes = map[string]sessionModes{}
 	n.driving = map[string]bool{}
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go n.pollAgents(ctx)

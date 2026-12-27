@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -26,18 +27,23 @@ func TabNameStart(machine string, c proto.Session, requested, nameFrom string) a
 	}
 }
 
-// SetExplicitStartTitle writes title into params["title"] when non-empty after trimming.
+// SetExplicitStartTitle writes title into params["title"] and marks params["title_placeholder"] = false when non-empty
+// after trimming, so nodes distinguish an explicit title (even one shaped like a short ASCII slug) from an N-1
+// manager's unmarked localTabName placeholder.
 func SetExplicitStartTitle(params map[string]any, title string) {
 	if explicit := strings.TrimSpace(title); explicit != "" {
 		params["title"] = explicit
+		params["title_placeholder"] = false
 	}
 }
 
-// SetStartTitleOrPlaceholder writes explicit title when present, otherwise marks params["title_placeholder"] = true so
-// runtimes (such as T3 Code) drop the local placeholder tab label and generate their own thread title.
+// SetStartTitleOrPlaceholder writes explicit title (with title_placeholder = false) when present, otherwise marks
+// params["title_placeholder"] = true so runtimes (such as T3 Code) drop the local placeholder tab label and generate
+// their own thread title.
 func SetStartTitleOrPlaceholder(params map[string]any, explicit string) {
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		params["title"] = trimmed
+		params["title_placeholder"] = false
 		return
 	}
 	params["title_placeholder"] = true
@@ -63,10 +69,22 @@ func randomHex(n int) string {
 
 // outboundNotDone is what a tool tells the model when its card did not let it go (outcome: how the card ended):
 // declined only when the user themselves declined it on a device, otherwise nobody answered it; nothing says what
-// did not happen (the root's health.go).
+// did not happen (outboundonce.NotDone).
 func outboundNotDone(outcome, declined, nothing string) string {
 	if outcome == proto.OutcomeDeclined {
 		return declined
 	}
 	return prompts.RenderOutboundUnanswered(prompts.OutboundUnanswered{Outcome: outcome, Nothing: nothing})
+}
+
+// UniqueName is name, or name-2, name-3… when taken.
+func UniqueName(name string, taken map[string]bool) string {
+	if !taken[name] {
+		return name
+	}
+	for i := 2; ; i++ {
+		if n := fmt.Sprintf("%s-%d", name, i); !taken[n] {
+			return n
+		}
+	}
 }

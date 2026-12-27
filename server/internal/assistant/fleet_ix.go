@@ -692,7 +692,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 		ix.AlwaysKeys = nil
 	}
 	outboundvoice.PrepareNodeInteraction(outboundVoiceGateMode(s, ctx), &ix, s.lang(ctx))
-	confirms := s.ixPolicy(ctx, ix).ConfirmOutbound || inboxWholeBash || ix.HasVoiceLintHardBlocks() ||
+	confirms := s.ixPolicy(ctx, ix).ConfirmsOutbound() || inboxWholeBash || ix.HasVoiceLintHardBlocks() ||
 		(strings.EqualFold(ix.ToolName, "Bash") && len(ix.AlwaysKeys) == 0 && ((ix.OutwardWrite && ix.WriteOperation) || s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || s.autonomyEngine().ContentTaintFor(s.canonical(ix.MachineID), ix.SessionID, time.Now()).Active()))
 	ix = nodeCard(ix, s.fleetStore() != nil, confirms, inAssistant)
 	if ix.Kind == proto.IxPermission {
@@ -744,7 +744,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 			return r, nil
 		}
 	}
-	if screencard.NativePermission(ix) && s.nativeCodexParent(ctx, ix) == "" {
+	if screencard.NativePermission(ix) && func() bool { parent, _ := s.nativeCodexRoute(ctx, ix); return parent == "" }() {
 		return s.waitInteraction(ctx, ix) // The observer cannot apply an autonomous or remembered answer.
 	}
 	if r, ok := s.tryAutonomousAgentCard(ctx, ix, confirms); ok {
@@ -1657,7 +1657,7 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		}
 
 		// A custody-chain denial can bypass routing. Reject it before claiming an owner-only observer request.
-		if cur != nil && r.AnsweredBy == proto.AnsweredByAssistant && (cur.handedToOwner || cur.nativeCodex == nil && screencard.NativePermission(cur.ix)) {
+		if cur != nil && r.AnsweredBy == proto.AnsweredByAssistant && (cur.handedToOwner || cur.nativeCodex == nil && screencard.NativePermission(cur.ix) || expected != nil && expected.supervisorDecision && cur.nativeCodex != nil && !r.ValidSupervisorPermissionDecision(cur.nativeCodex.declineOkay)) {
 			earlyErr = errCardHandedToOwner
 			return
 		}
@@ -2494,7 +2494,7 @@ func (s *Service) keepAlways(ix proto.Interaction, r proto.Resolution) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), historyTimeout)
-	if s.isInboxWholeBashAlways(ctx, ix) || s.ixPolicy(ctx, ix).ConfirmOutbound {
+	if s.isInboxWholeBashAlways(ctx, ix) || s.ixPolicy(ctx, ix).ConfirmsOutbound() {
 		cancel()
 		return
 	}
@@ -2512,7 +2512,7 @@ func (s *Service) keepAlways(ix proto.Interaction, r proto.Resolution) {
 	}
 	for _, w := range waiting {
 		ctx, cancel := context.WithTimeout(context.Background(), historyTimeout)
-		if s.ixPolicy(ctx, w).ConfirmOutbound {
+		if s.ixPolicy(ctx, w).ConfirmsOutbound() {
 			cancel()
 			continue
 		}

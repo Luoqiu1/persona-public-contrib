@@ -44,7 +44,7 @@ export function bindOriginalImageItems(items: readonly Item[]): Item[] {
     originalsByEntry.set(entry, { ...found, ...originalsByEntry.get(entry) });
   }
   const indexByEntry = new Map<string, number>();
-  const out: Item[] = [];
+  const bound: Item[] = [];
   for (const it of items) {
     if (it.kind !== "image") continue;
     if (it.role === "user" && !it.tool_use_id) {
@@ -53,13 +53,13 @@ export function bindOriginalImageItems(items: readonly Item[]): Item[] {
       indexByEntry.set(entry, idx + 1);
       const orig = originalsByEntry.get(entry)?.[idx];
       if (orig && it.image && !it.image.original_path) {
-        out.push({ ...it, image: { ...it.image, original_path: orig } });
+        bound.push({ ...it, image: { ...it.image, original_path: orig } });
         continue;
       }
     }
-    out.push(it);
+    bound.push(it);
   }
-  return out;
+  return bound;
 }
 
 /** Filter out any `<attached_images>` path that duplicates an inline user image's preserved `original_path`

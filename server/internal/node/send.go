@@ -651,7 +651,7 @@ const imagePathLine = "path:"
 // block with any other line (prose that ends in the tag, or path: lines already added) is left as it is. With words
 // before it, the block makes Claude fold the paste into a `[Pasted text #n]` placeholder (longPaste).
 func (n *Node) originalImages() workspace.OriginalImageValidator {
-	return workspace.OriginalImageValidator{NodeDir: n.dir, Home: n.home, ResolvePath: n.resolvePath, RealPath: n.realPath}
+	return workspace.NewOriginalImageValidator(n.dir, n.home, n.resolvePath, n.realPath)
 }
 
 func (n *Node) attachOriginalImageNotes(text string, images []proto.Image) string {

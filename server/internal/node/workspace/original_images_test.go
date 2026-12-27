@@ -41,12 +41,7 @@ func TestOriginalImageValidatorBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v := OriginalImageValidator{
-		NodeDir:     nodeDir,
-		Home:        home,
-		ResolvePath: func(p, _ string) string { return p },
-		RealPath:    filepath.EvalSymlinks,
-	}
+	v := NewOriginalImageValidator(nodeDir, home, func(p, _ string) string { return p }, filepath.EvalSymlinks)
 
 	images := []proto.Image{
 		{Mime: "image/jpeg", Data: "AAAA", OriginalPath: validUpload},
@@ -108,12 +103,7 @@ func TestOriginalImageValidatorCustomNodeDirAndPersonaHome(t *testing.T) {
 		}
 	}
 
-	v := OriginalImageValidator{
-		NodeDir:     customNodeDir,
-		Home:        home,
-		ResolvePath: func(p, _ string) string { return p },
-		RealPath:    filepath.EvalSymlinks,
-	}
+	v := NewOriginalImageValidator(customNodeDir, home, func(p, _ string) string { return p }, filepath.EvalSymlinks)
 
 	images := []proto.Image{
 		{Mime: "image/jpeg", Data: "AA", OriginalPath: fNodeUpload},
@@ -151,12 +141,7 @@ func TestKeepImagePathsPreservesOriginalMetadataLines(t *testing.T) {
 		}
 	}
 
-	v := OriginalImageValidator{
-		NodeDir:     nodeDir,
-		Home:        home,
-		ResolvePath: func(p, _ string) string { return p },
-		RealPath:    filepath.EvalSymlinks,
-	}
+	v := NewOriginalImageValidator(nodeDir, home, func(p, _ string) string { return p }, filepath.EvalSymlinks)
 	attached := v.AttachSavedImages("check this", []string{model}, []proto.Image{{Mime: "image/jpeg", Data: "AA", OriginalPath: orig}})
 	kept := KeepImagePaths(attached, "path:")
 

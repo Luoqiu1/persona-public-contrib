@@ -53,10 +53,24 @@ func SaveMessageImages(nodeDir string, now time.Time, newID func() string, image
 // OriginalImageValidator resolves and validates caller-supplied Image.OriginalPath values
 // against the node's controlled attachment roots (uploads/ and health reports/) and pathguard.
 type OriginalImageValidator struct {
-	NodeDir     string
-	Home        string
-	ResolvePath func(path, cwd string) string
-	RealPath    func(path string) (string, error)
+	nodeDir     string
+	home        string
+	resolvePath func(path, cwd string) string
+	realPath    func(path string) (string, error)
+}
+
+// NewOriginalImageValidator constructs an OriginalImageValidator for the given node roots and path resolvers.
+func NewOriginalImageValidator(
+	nodeDir, home string,
+	resolvePath func(path, cwd string) string,
+	realPath func(path string) (string, error),
+) OriginalImageValidator {
+	return OriginalImageValidator{
+		nodeDir:     nodeDir,
+		home:        home,
+		resolvePath: resolvePath,
+		realPath:    realPath,
+	}
 }
 
 // ValidatedOriginalPaths returns the 0-based image index -> canonical path map for every
@@ -92,17 +106,17 @@ func (v OriginalImageValidator) ValidateOriginalImagePath(raw string) (string, b
 		}
 	}
 	resolved := raw
-	if v.ResolvePath != nil {
-		resolved = v.ResolvePath(raw, "")
+	if v.resolvePath != nil {
+		resolved = v.resolvePath(raw, "")
 	}
 	if resolved == "" || !filepath.IsAbs(resolved) {
 		return "", false
 	}
 	cleaned := filepath.Clean(resolved)
-	if v.RealPath == nil {
+	if v.realPath == nil {
 		return "", false
 	}
-	real, err := v.RealPath(cleaned)
+	real, err := v.realPath(cleaned)
 	if err != nil {
 		return "", false
 	}
@@ -118,19 +132,19 @@ func (v OriginalImageValidator) ValidateOriginalImagePath(raw string) (string, b
 
 func (v OriginalImageValidator) isControlledAttachmentPath(real string) bool {
 	realFold := foldAttachmentPath(real)
-	if v.NodeDir != "" {
-		if attachmentPathWithinRoot(realFold, filepath.Join(v.NodeDir, "uploads")) {
+	if v.nodeDir != "" {
+		if attachmentPathWithinRoot(realFold, filepath.Join(v.nodeDir, "uploads")) {
 			return true
 		}
-		if attachmentPathWithinHealthReports(realFold, v.NodeDir) {
+		if attachmentPathWithinHealthReports(realFold, v.nodeDir) {
 			return true
 		}
 	}
-	if v.Home != "" {
+	if v.home != "" {
 		// dest=health writes under identity.HealthDir(n.home) (identity.DataDir(n.home)), which may differ from
 		// NodeDir when PERSONA_HOME or a custom state directory is configured.
-		stateRoot := filepath.Dir(identity.HealthDir(v.Home))
-		if stateRoot != "" && stateRoot != v.NodeDir && attachmentPathWithinHealthReports(realFold, stateRoot) {
+		stateRoot := filepath.Dir(identity.HealthDir(v.home))
+		if stateRoot != "" && stateRoot != v.nodeDir && attachmentPathWithinHealthReports(realFold, stateRoot) {
 			return true
 		}
 	}

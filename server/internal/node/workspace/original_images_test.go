@@ -10,6 +10,7 @@ import (
 )
 
 func TestOriginalImageValidatorBounds(t *testing.T) {
+	t.Setenv("PERSONA_HOME", "")
 	home := t.TempDir()
 	nodeDir := filepath.Join(home, ".persona")
 	uploadsDay := filepath.Join(nodeDir, "uploads", "2026-12-27")
@@ -72,6 +73,66 @@ func TestOriginalImageValidatorBounds(t *testing.T) {
 	}
 	if got[2] != filepath.Clean(validAltHealth) {
 		t.Fatalf("got[2] = %q, want %q", got[2], filepath.Clean(validAltHealth))
+	}
+}
+
+func TestOriginalImageValidatorCustomNodeDirAndPersonaHome(t *testing.T) {
+	home := t.TempDir()
+	customNodeDir := filepath.Join(t.TempDir(), "node-state")
+	customPersonaHome := filepath.Join(t.TempDir(), "persona-home")
+	t.Setenv("PERSONA_HOME", customPersonaHome)
+
+	nodeUploads := filepath.Join(customNodeDir, "uploads", "2026-12-27")
+	nodeHealth := filepath.Join(customNodeDir, "health", "reports")
+	nodeAltHealth := filepath.Join(customNodeDir, "health-m-beef", "reports")
+	envHealth := filepath.Join(customPersonaHome, "health", "reports")
+	envAltHealth := filepath.Join(customPersonaHome, "health-m-cafe", "reports")
+	defaultHealth := filepath.Join(home, ".persona", "health", "reports")
+	outside := filepath.Join(customNodeDir, "health-evil", "reports")
+	for _, d := range []string{nodeUploads, nodeHealth, nodeAltHealth, envHealth, envAltHealth, defaultHealth, outside} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fNodeUpload := filepath.Join(nodeUploads, "shot.png")
+	fNodeHealth := filepath.Join(nodeHealth, "node-lab.png")
+	fNodeAlt := filepath.Join(nodeAltHealth, "node-scan.png")
+	fEnvHealth := filepath.Join(envHealth, "env-lab.png")
+	fEnvAlt := filepath.Join(envAltHealth, "env-scan.png")
+	fDefaultHealth := filepath.Join(defaultHealth, "stale.png")
+	fOutside := filepath.Join(outside, "bad.png")
+	for _, f := range []string{fNodeUpload, fNodeHealth, fNodeAlt, fEnvHealth, fEnvAlt, fDefaultHealth, fOutside} {
+		if err := os.WriteFile(f, []byte("png"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	v := OriginalImageValidator{
+		NodeDir:     customNodeDir,
+		Home:        home,
+		ResolvePath: func(p, _ string) string { return p },
+		RealPath:    filepath.EvalSymlinks,
+	}
+
+	images := []proto.Image{
+		{Mime: "image/jpeg", Data: "AA", OriginalPath: fNodeUpload},
+		{Mime: "image/jpeg", Data: "AA", OriginalPath: fNodeHealth},
+		{Mime: "image/jpeg", Data: "AA", OriginalPath: fNodeAlt},
+		{Mime: "image/jpeg", Data: "AA", OriginalPath: fEnvHealth},
+		{Mime: "image/jpeg", Data: "AA", OriginalPath: fEnvAlt},
+		{Mime: "image/jpeg", Data: "AA", OriginalPath: fDefaultHealth},
+		{Mime: "image/jpeg", Data: "AA", OriginalPath: fOutside},
+	}
+
+	got := v.ValidatedOriginalPaths(images)
+	if len(got) != 5 {
+		t.Fatalf("ValidatedOriginalPaths = %#v, want 5 valid entries under custom NodeDir and PERSONA_HOME", got)
+	}
+	for idx, want := range []string{fNodeUpload, fNodeHealth, fNodeAlt, fEnvHealth, fEnvAlt} {
+		if got[idx] != filepath.Clean(want) {
+			t.Fatalf("got[%d] = %q, want %q", idx, got[idx], filepath.Clean(want))
+		}
 	}
 }
 

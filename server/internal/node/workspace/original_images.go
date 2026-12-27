@@ -119,33 +119,51 @@ func (v OriginalImageValidator) ValidateOriginalImagePath(raw string) (string, b
 func (v OriginalImageValidator) isControlledAttachmentPath(real string) bool {
 	realFold := foldAttachmentPath(real)
 	if v.NodeDir != "" {
-		uploadsRoot := filepath.Join(v.NodeDir, "uploads")
-		if rootReal, err := filepath.EvalSymlinks(uploadsRoot); err == nil {
-			uploadsRoot = rootReal
+		if attachmentPathWithinRoot(realFold, filepath.Join(v.NodeDir, "uploads")) {
+			return true
 		}
-		if attachmentPathWithinDir(realFold, foldAttachmentPath(filepath.Clean(uploadsRoot))) {
+		if attachmentPathWithinHealthReports(realFold, v.NodeDir) {
 			return true
 		}
 	}
 	if v.Home != "" {
-		baseHealth := filepath.Join(identity.HealthDir(v.Home), "reports")
-		if rootReal, err := filepath.EvalSymlinks(baseHealth); err == nil {
-			baseHealth = rootReal
-		}
-		if attachmentPathWithinDir(realFold, foldAttachmentPath(filepath.Clean(baseHealth))) {
+		// dest=health writes under identity.HealthDir(n.home) (identity.DataDir(n.home)), which may differ from
+		// NodeDir when PERSONA_HOME or a custom state directory is configured.
+		stateRoot := filepath.Dir(identity.HealthDir(v.Home))
+		if stateRoot != "" && stateRoot != v.NodeDir && attachmentPathWithinHealthReports(realFold, stateRoot) {
 			return true
 		}
-		// Multi-manager health spaces live beside the default health/ folder as health-<id>/reports/.
-		parent := filepath.Dir(identity.HealthDir(v.Home))
-		if parentReal, err := filepath.EvalSymlinks(parent); err == nil {
-			parent = parentReal
-		}
-		parentFold := foldAttachmentPath(filepath.Clean(parent))
-		if rel, ok := strings.CutPrefix(realFold, strings.TrimRight(parentFold, "/")+"/"); ok {
-			parts := strings.SplitN(rel, "/", 3)
-			if len(parts) == 3 && identity.IsManagerDirName(parts[0], identity.SpaceHealth) && parts[1] == "reports" && parts[2] != "" {
-				return true
-			}
+	}
+	return false
+}
+
+func attachmentPathWithinRoot(realFold, root string) bool {
+	if root == "" {
+		return false
+	}
+	if rootReal, err := filepath.EvalSymlinks(root); err == nil {
+		root = rootReal
+	}
+	return attachmentPathWithinDir(realFold, foldAttachmentPath(filepath.Clean(root)))
+}
+
+func attachmentPathWithinHealthReports(realFold, stateRoot string) bool {
+	if stateRoot == "" {
+		return false
+	}
+	if attachmentPathWithinRoot(realFold, filepath.Join(stateRoot, identity.SpaceHealth, "reports")) {
+		return true
+	}
+	// Multi-manager health spaces live beside the default health/ folder as health-m-<hex>/reports/.
+	parent := stateRoot
+	if parentReal, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = parentReal
+	}
+	parentFold := foldAttachmentPath(filepath.Clean(parent))
+	if rel, ok := strings.CutPrefix(realFold, strings.TrimRight(parentFold, "/")+"/"); ok {
+		parts := strings.SplitN(rel, "/", 3)
+		if len(parts) == 3 && identity.IsManagerDirName(parts[0], identity.SpaceHealth) && parts[1] == "reports" && parts[2] != "" {
+			return true
 		}
 	}
 	return false

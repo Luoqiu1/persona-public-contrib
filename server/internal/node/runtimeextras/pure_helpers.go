@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -334,4 +335,65 @@ func StrictDescendant(pid, ancestor, limit int, parent func(int) (int, error)) b
 		return false
 	}
 	return slices.Contains(Lineage(pid, limit, parent)[1:], ancestor)
+}
+
+// VerifiedSessionRequiredMsg returns the verified-session error message for name.
+func VerifiedSessionRequiredMsg(name string) string {
+	if assistantwire.IsA2ATool(name) {
+		return "A2A requires a verified local session"
+	}
+	if name == assistantwire.ArtifactToolName {
+		return WebPublishVerifiedSessionRequiredMsg()
+	}
+	return name + " requires a verified local Persona session"
+}
+
+// FirstMatchingPaneSession returns the first non-empty session returned by match for reqPane (when set) or any pane in panes.
+func FirstMatchingPaneSession(panes []string, reqPane string, match func(string) string) string {
+	if len(panes) == 0 {
+		return ""
+	}
+	if reqPane != "" {
+		if !slices.Contains(panes, reqPane) {
+			return ""
+		}
+		return match(reqPane)
+	}
+	for _, pane := range panes {
+		if id := match(pane); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// AssistantWorkerEntry describes one tracked runtime assistant worker for nearest-first caller matching.
+type AssistantWorkerEntry struct {
+	PID, RuntimePID int
+	Host            any
+	Session         string
+}
+
+// OtherAssistantWorker reports whether the nearest tracked worker of rt in line runs a conversation other than session.
+func OtherAssistantWorker(workers []AssistantWorkerEntry, rt any, rtPID int, line []int, same func(worker string) bool) bool {
+	for _, pid := range line {
+		matchedSelf, matchedOther := false, false
+		for _, w := range workers {
+			if w.PID != pid || (w.Host != rt && (rtPID <= 0 || w.RuntimePID != rtPID)) {
+				continue
+			}
+			if same(w.Session) {
+				matchedSelf = true
+			} else {
+				matchedOther = true
+			}
+		}
+		if matchedOther {
+			return true
+		}
+		if matchedSelf {
+			return false
+		}
+	}
+	return false
 }

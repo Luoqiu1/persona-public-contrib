@@ -462,28 +462,11 @@ func (n *Node) runtimeCallerImpersonates(c net.Conn, rt *runtimeConn, session st
 // otherAssistantWorker: the nearest tracked worker of rt's in line (a caller and its ancestors) runs a
 // conversation other than session (same tells a worker's session is session's).
 func otherAssistantWorker(workers []runtimeAssistantWorker, rt *runtimeConn, session string, line []int, same func(worker string) bool) bool {
-	rtPID := runtimeConnPID(rt)
-	for _, pid := range line {
-		matchedSelf := false
-		matchedOther := false
-		for _, w := range workers {
-			if w.pid != pid || (w.host != rt && (rtPID <= 0 || w.runtimePID != rtPID)) {
-				continue
-			}
-			if same(w.session) {
-				matchedSelf = true
-			} else {
-				matchedOther = true
-			}
-		}
-		if matchedOther {
-			return true
-		}
-		if matchedSelf {
-			return false
-		}
+	entries := make([]runtimeextras.AssistantWorkerEntry, len(workers))
+	for i, w := range workers {
+		entries[i] = runtimeextras.AssistantWorkerEntry{PID: w.pid, RuntimePID: w.runtimePID, Host: w.host, Session: w.session}
 	}
-	return false
+	return runtimeextras.OtherAssistantWorker(entries, rt, runtimeConnPID(rt), line, same)
 }
 
 // assistantSession: session is the one a process this node runs for the assistant goes to the hub with.
@@ -563,13 +546,7 @@ func (n *Node) mayCall(cwd, tool string) bool {
 }
 
 func verifiedSessionRequiredMsg(name string) string {
-	if assistantwire.IsA2ATool(name) {
-		return "A2A requires a verified local session"
-	}
-	if name == assistantwire.ArtifactToolName {
-		return webPublishVerifiedSessionRequiredMsg()
-	}
-	return name + " requires a verified local Persona session"
+	return runtimeextras.VerifiedSessionRequiredMsg(name)
 }
 
 // cliCall runs one of an Agent's own tools (callerTools) as the Agent its pane or Codex thread names, or a connector
@@ -1014,30 +991,16 @@ func (n *Node) paneMatchesHostProcesses(ctx context.Context, pane string, line [
 // verifiedPaneAncestor checks whether ancestor belongs to a known Agent pane (matching reqPane when
 // provided, or any verified pane on ancestor when the child's environment stripped the pane variable).
 func (n *Node) verifiedPaneAncestor(ancestor int, reqPane, claimed string) string {
-	check := func(panes []string) string {
-		if len(panes) == 0 {
-			return ""
-		}
-		if reqPane != "" {
-			if !slices.Contains(panes, reqPane) {
-				return ""
-			}
-			if id := n.paneCaller(reqPane); id != "" && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
-				return id
-			}
-			return ""
-		}
-		for _, pane := range panes {
-			if id := n.paneCaller(pane); id != "" && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
-				return id
-			}
+	match := func(pane string) string {
+		if id := n.paneCaller(pane); id != "" && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+			return id
 		}
 		return ""
 	}
-	if id := check(n.panesOfPID(ancestor)); id != "" {
+	if id := runtimeextras.FirstMatchingPaneSession(n.panesOfPID(ancestor), reqPane, match); id != "" {
 		return id
 	}
-	return check(n.panesForKnownPID(ancestor))
+	return runtimeextras.FirstMatchingPaneSession(n.panesForKnownPID(ancestor), reqPane, match)
 }
 
 // verifiedCodexPaneCaller checks whether a verified pane in line runs the exact Codex thread.
@@ -1053,30 +1016,13 @@ func (n *Node) verifiedCodexPaneCaller(ctx context.Context, line []int, reqPane,
 		}
 		return ""
 	}
-	checkPanes := func(panes []string) string {
-		if len(panes) == 0 {
-			return ""
-		}
-		if reqPane != "" {
-			if !slices.Contains(panes, reqPane) {
-				return ""
-			}
-			return matchPane(reqPane)
-		}
-		for _, pane := range panes {
-			if id := matchPane(pane); id != "" {
-				return id
-			}
-		}
-		return ""
-	}
 	for _, ancestor := range line {
-		if id := checkPanes(n.panesOfPID(ancestor)); id != "" {
+		if id := runtimeextras.FirstMatchingPaneSession(n.panesOfPID(ancestor), reqPane, matchPane); id != "" {
 			return id
 		}
 	}
 	for _, ancestor := range line {
-		if id := checkPanes(n.panesForKnownPID(ancestor)); id != "" {
+		if id := runtimeextras.FirstMatchingPaneSession(n.panesForKnownPID(ancestor), reqPane, matchPane); id != "" {
 			return id
 		}
 	}

@@ -143,6 +143,53 @@ func TestLineageOutermostEnvAndBackgroundHelpers(t *testing.T) {
 	if len(merged) != 3 || merged[2].ID != "t3" {
 		t.Fatalf("MergeUniqueBackground = %+v", merged)
 	}
+	if got := FirstMatchingPaneSession([]string{"p1", "p2"}, "p2", func(p string) string { return "s-" + p }); got != "s-p2" {
+		t.Fatalf("FirstMatchingPaneSession req = %q", got)
+	}
+	if got := FirstMatchingPaneSession([]string{"p1", "p2"}, "p3", func(p string) string { return "s-" + p }); got != "" {
+		t.Fatalf("FirstMatchingPaneSession missing = %q", got)
+	}
+	if got := FirstMatchingPaneSession([]string{"p1", "p2"}, "", func(p string) string { return map[string]string{"p2": "s2"}[p] }); got != "s2" {
+		t.Fatalf("FirstMatchingPaneSession any = %q", got)
+	}
+	if got := VerifiedSessionRequiredMsg("a2a_get"); got != "A2A requires a verified local session" {
+		t.Fatalf("VerifiedSessionRequiredMsg a2a = %q", got)
+	}
+	if got := VerifiedSessionRequiredMsg("secret_store"); got != "secret_store requires a verified local Persona session" {
+		t.Fatalf("VerifiedSessionRequiredMsg other = %q", got)
+	}
+}
+
+func TestOtherAssistantWorker(t *testing.T) {
+	rt, otherRT := new(int), new(int)
+	workers := []AssistantWorkerEntry{
+		{Host: rt, PID: 10, Session: "session-a"},
+		{Host: rt, PID: 20, Session: "session-b"},
+		{Host: otherRT, PID: 30, Session: "session-c"},
+	}
+	same := func(session string) func(string) bool {
+		return func(worker string) bool { return worker == session || strings.TrimSuffix(worker, "-round") == session }
+	}
+	for _, c := range []struct {
+		name    string
+		session string
+		line    []int
+		want    bool
+	}{
+		{"its own worker", "session-a", []int{99, 10, 5}, false},
+		{"another conversation's worker", "session-a", []int{99, 20, 5}, true},
+		{"no reported worker above it", "session-a", []int{99, 7, 5}, false},
+		{"another runtime's worker", "session-a", []int{99, 30}, false},
+		{"its own worker under another's", "session-a", []int{99, 10, 20}, false},
+		{"a round of its own conversation", "session-b", []int{99, 20}, false},
+	} {
+		if c.name == "a round of its own conversation" {
+			workers[1].Session = "session-b-round"
+		}
+		if got := OtherAssistantWorker(workers, rt, 0, c.line, same(c.session)); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
 }
 
 func TestRuntimeFileRuleScopeHardening(t *testing.T) {

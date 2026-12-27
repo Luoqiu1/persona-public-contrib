@@ -396,8 +396,7 @@ func TestT3CodeCodexThreadCallsAndSecurityInvariants(t *testing.T) {
 	if _, err := ensureLaunchKey(nodeclient.LaunchKeyPath()); err != nil {
 		t.Fatal(err)
 	}
-	writeServer := func(pid int) { writeT3ServerState(t, home, pid) }
-	writeServer(os.Getppid())
+	writeT3ServerState(t, home, os.Getppid())
 	n.codices = newCodexRegistry()
 	n.codices.threads[codexThread], n.codices.threads[otherThread] = codexSource{thread: codexThread, home: "/codex"}, codexSource{thread: otherThread, home: "/codex"}
 	hostEnd, bridgeEnd := net.Pipe()
@@ -436,7 +435,8 @@ func TestT3CodeCodexThreadCallsAndSecurityInvariants(t *testing.T) {
 	}
 
 	// 2. forwardBoundReport replay: live, exited with todo, and moved row refused.
-	signBound := func(todo string) nodeclient.Request {
+	assertBound := func(label, todo string, wantErr bool) {
+		t.Helper()
 		r := nodeclient.Request{Kind: nodeclient.BoundReport, Name: "report_to_supervisor", SessionID: t3Thread, CodexThreadID: codexThread,
 			Args: nodeclient.BoundReportArgs(json.RawMessage(`{"kind":"done","text":"replay"}`), "op-1", todo, time.Now())}
 		tag, err := n.reportTag(r)
@@ -444,17 +444,15 @@ func TestT3CodeCodexThreadCallsAndSecurityInvariants(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Input, _ = json.Marshal(tag)
-		return r
+		if b, err := n.forwardBoundReport(t.Context(), r); err != nil || strings.Contains(string(b), `"is_error":true`) != wantErr {
+			t.Fatalf("forwardBoundReport %s = %s %v, wantErr=%v", label, b, err, wantErr)
+		}
 	}
-	if b, err := n.forwardBoundReport(t.Context(), signBound("")); err != nil || strings.Contains(string(b), `"is_error":true`) {
-		t.Fatalf("forwardBoundReport live = %s %v", b, err)
-	}
+	assertBound("live", "", false)
 	n.state.put(t3Thread, sessionState{TodoCreationID: "todo-1"})
 	h := n.runtimes.owner[t3Thread]
 	h.setCodexThreads(map[string]string{})
-	if b, err := n.forwardBoundReport(t.Context(), signBound("todo-1")); err != nil || strings.Contains(string(b), `"is_error":true`) {
-		t.Fatalf("forwardBoundReport exited with todo = %s %v", b, err)
-	}
+	assertBound("exited with todo", "todo-1", false)
 	setExtraRow := func(extra string, threads map[string]string) {
 		n.runtimes.mu.Lock()
 		delete(n.runtimes.owner, "t3code-other")
@@ -466,9 +464,7 @@ func TestT3CodeCodexThreadCallsAndSecurityInvariants(t *testing.T) {
 		h.setCodexThreads(threads)
 	}
 	setExtraRow("t3code-other", map[string]string{"t3code-other": codexThread})
-	if b, err := n.forwardBoundReport(t.Context(), signBound("")); err != nil || !strings.Contains(string(b), `"is_error":true`) {
-		t.Fatalf("forwardBoundReport moved row = %s %v, want refused", b, err)
-	}
+	assertBound("moved row", "", true)
 	setExtraRow("", map[string]string{t3Thread: codexThread})
 
 	// 2b. Live cli.call report_to_supervisor upgrades into a node-signed BoundReport only on transient hub errors
@@ -561,9 +557,9 @@ func TestT3CodeCodexThreadCallsAndSecurityInvariants(t *testing.T) {
 	assertReplayOnce("live-env queued T3 replay", t3Thread, "")
 	replayed = nil
 	_ = queueReport(codexThread)
-	writeServer(self) // non-T3 terminal Codex report still replays to its raw Codex session
+	writeT3ServerState(t, home, self) // non-T3 terminal Codex report still replays to its raw Codex session
 	assertReplayOnce("non-T3 queued replay", codexThread, "")
-	writeServer(os.Getppid())
+	writeT3ServerState(t, home, os.Getppid())
 	hub.mu.Lock()
 	hub.answer = prevAnswer
 	hub.mu.Unlock()
@@ -588,7 +584,7 @@ func TestT3CodeCodexThreadCallsAndSecurityInvariants(t *testing.T) {
 	// 4. Lineage matrix: Linux __process-launcher, child env override, daemon/superseded bridge, non-Codex T3 children, external process.
 	srv := os.Getpid()
 	const launcher, proc, shell, cli = 101, 102, 103, 104
-	writeServer(srv)
+	writeT3ServerState(t, home, srv)
 	parents := map[int]int{cli: shell, shell: proc, proc: launcher, launcher: srv}
 	parent := func(pid int) (int, error) { return cmp.Or(parents[pid], 1), nil }
 	curEnv = map[int]map[string]string{shell: {"CODEX_THREAD_ID": codexThread}, cli: {"CODEX_THREAD_ID": codexThread}}

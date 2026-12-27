@@ -369,9 +369,14 @@ func FirstMatchingPaneSession(panes []string, reqPane string, match func(string)
 
 // AssistantWorkerEntry describes one tracked runtime assistant worker for nearest-first caller matching.
 type AssistantWorkerEntry struct {
-	PID, RuntimePID int
-	Host            any
-	Session         string
+	pid, runtimePID int
+	host            any
+	session         string
+}
+
+// NewAssistantWorkerEntry constructs an AssistantWorkerEntry for OtherAssistantWorker.
+func NewAssistantWorkerEntry(host any, pid, runtimePID int, session string) AssistantWorkerEntry {
+	return AssistantWorkerEntry{pid: pid, runtimePID: runtimePID, host: host, session: session}
 }
 
 // OtherAssistantWorker reports whether the nearest tracked worker of rt in line runs a conversation other than session.
@@ -379,10 +384,10 @@ func OtherAssistantWorker(workers []AssistantWorkerEntry, rt any, rtPID int, lin
 	for _, pid := range line {
 		matchedSelf, matchedOther := false, false
 		for _, w := range workers {
-			if w.PID != pid || (w.Host != rt && (rtPID <= 0 || w.RuntimePID != rtPID)) {
+			if w.pid != pid || (w.host != rt && (rtPID <= 0 || w.runtimePID != rtPID)) {
 				continue
 			}
-			if same(w.Session) {
+			if same(w.session) {
 				matchedSelf = true
 			} else {
 				matchedOther = true

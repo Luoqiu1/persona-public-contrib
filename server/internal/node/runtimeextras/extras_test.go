@@ -163,9 +163,9 @@ func TestLineageOutermostEnvAndBackgroundHelpers(t *testing.T) {
 func TestOtherAssistantWorker(t *testing.T) {
 	rt, otherRT := new(int), new(int)
 	workers := []AssistantWorkerEntry{
-		{Host: rt, PID: 10, Session: "session-a"},
-		{Host: rt, PID: 20, Session: "session-b"},
-		{Host: otherRT, PID: 30, Session: "session-c"},
+		NewAssistantWorkerEntry(rt, 10, 0, "session-a"),
+		NewAssistantWorkerEntry(rt, 20, 0, "session-b"),
+		NewAssistantWorkerEntry(otherRT, 30, 0, "session-c"),
 	}
 	same := func(session string) func(string) bool {
 		return func(worker string) bool { return worker == session || strings.TrimSuffix(worker, "-round") == session }
@@ -184,7 +184,7 @@ func TestOtherAssistantWorker(t *testing.T) {
 		{"a round of its own conversation", "session-b", []int{99, 20}, false},
 	} {
 		if c.name == "a round of its own conversation" {
-			workers[1].Session = "session-b-round"
+			workers[1] = NewAssistantWorkerEntry(rt, 20, 0, "session-b-round")
 		}
 		if got := OtherAssistantWorker(workers, rt, 0, c.line, same(c.session)); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)

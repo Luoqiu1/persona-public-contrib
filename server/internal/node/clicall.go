@@ -464,7 +464,7 @@ func (n *Node) runtimeCallerImpersonates(c net.Conn, rt *runtimeConn, session st
 func otherAssistantWorker(workers []runtimeAssistantWorker, rt *runtimeConn, session string, line []int, same func(worker string) bool) bool {
 	entries := make([]runtimeextras.AssistantWorkerEntry, len(workers))
 	for i, w := range workers {
-		entries[i] = runtimeextras.AssistantWorkerEntry{PID: w.pid, RuntimePID: w.runtimePID, Host: w.host, Session: w.session}
+		entries[i] = runtimeextras.NewAssistantWorkerEntry(w.host, w.pid, w.runtimePID, w.session)
 	}
 	return runtimeextras.OtherAssistantWorker(entries, rt, runtimeConnPID(rt), line, same)
 }

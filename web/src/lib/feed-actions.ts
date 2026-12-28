@@ -13,6 +13,7 @@ import { closePanel, getPanel } from "./panel";
 import { apiTaskTwin } from "./task-twin";
 import { getState, putTodo, refreshTodos } from "./store";
 import type { TaskResultReport, Todo } from "./todos";
+import type { TodoAskAnswerImage } from "./todo-view-wire";
 import { deleteTodo } from "./todo-writes";
 
 function planTaskSelection(edits?: Partial<PlanTask>[], options?: PlanStartOptions) {
@@ -179,14 +180,21 @@ export function draftPlaceholder(text: string): string | undefined {
 }
 
 /** Returns the route's delivery marker, or undefined when the route was unavailable or retired. */
-export async function sendRoutedAnswer(conversation: string, text: string, decision: { todoId: string; askedAt: string; manager?: string; verification?: boolean } | undefined,
+export async function sendRoutedAnswer(conversation: string, text: string, decision: { todoId: string; askedAt: string; manager?: string; verification?: boolean; images?: TodoAskAnswerImage[] } | undefined,
   route: string | { todoId: string; askedAt: string }, owner: string, token: string): Promise<string | undefined> {
   if (owner !== credentialOwner()) return undefined;
   const todoId = routeTodoId(route)!;
   const askedAt = typeof route === "object" ? route.askedAt : undefined;
+  const images = decision?.images?.length ? decision.images : undefined;
   const res = await api<{ item: FeedItem; delivered?: string }>(`/assistant/conversations/${enc(conversation)}/route`, {
     method: "POST",
-    json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}), ...(decision?.verification ? { verification: true } : {}) },
+    json: {
+      todo_id: todoId,
+      text,
+      ...(askedAt ? { asked_at: askedAt } : {}),
+      ...(decision?.verification ? { verification: true } : {}),
+      ...(images ? { images } : {}),
+    },
     headers: stampedHeaders(decision?.manager),
     token,
     tokenOwner: owner,

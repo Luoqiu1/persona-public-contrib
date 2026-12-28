@@ -1743,28 +1743,25 @@ func (s *Service) taskRoutes() {
 			return
 		}
 		var in struct {
-			TodoID       string `json:"todo_id"`
-			Text         string `json:"text"`
-			AskedAt      string `json:"asked_at"`
-			Verification bool   `json:"verification"`
+			TodoID       string                             `json:"todo_id"`
+			Text         string                             `json:"text"`
+			AskedAt      string                             `json:"asked_at"`
+			Verification bool                               `json:"verification"`
+			Images       []assistantwire.TodoAskAnswerImage `json:"images"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-			writeTypedNothing(w, http.StatusBadRequest, "", err)
-			return
-		}
-		if strings.TrimSpace(in.Text) == "" || in.TodoID == "" {
-			writeTypedNothing(w, http.StatusBadRequest, "", errors.New("todo_id and text are required"))
+		ctx, ok := taskapp.DecodeConversationRoute(r.Context(), w, r, &in, &in.TodoID, &in.Text, &in.AskedAt, &in.Verification, &in.Images)
+		if !ok {
 			return
 		}
 		var it FeedItem
 		var answered assistantwire.TodoAskAnswered // a decision's answer recorded, not yet with its Agent: pending (#25289)
 		var err error
 		if in.Verification {
-			it, err = s.routeVerificationFeedback(withOwnerDecisionAnswer(r.Context()), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
+			it, err = s.routeVerificationFeedback(withOwnerDecisionAnswer(ctx), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
 		} else if in.AskedAt != "" {
-			it, answered, err = s.routeDecisionAnswer(r.Context(), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
+			it, answered, err = s.routeDecisionAnswer(ctx, r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
 		} else {
-			it, err = s.routeToTask(r.Context(), r.PathValue("id"), in.TodoID, in.Text)
+			it, err = s.routeToTask(ctx, r.PathValue("id"), in.TodoID, in.Text)
 		}
 		if err != nil { // 409 with delivered: send_in_doubt for words that may be with the Agent (todo_write_outcome.go)
 			keys := routeInDoubtKeys

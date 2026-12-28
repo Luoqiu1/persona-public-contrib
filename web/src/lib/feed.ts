@@ -2647,11 +2647,11 @@ export function preloadRoutedAnswer() {
 }
 
 /** Sends text straight to a task. */
-export async function sendRouted(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean; images?: TodoAskAnswerImage[] }): Promise<boolean> {
+export async function sendRouted(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean; images?: TodoAskAnswerImage[]; signal?: AbortSignal }): Promise<boolean> {
   return (await sendRoutedAnswer(conversation, text, decision)) !== undefined;
 }
 
-export function sendRoutedAnswer(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean; images?: TodoAskAnswerImage[] }): Promise<string | undefined> {
+export function sendRoutedAnswer(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean; images?: TodoAskAnswerImage[]; signal?: AbortSignal }): Promise<string | undefined> {
   const owner = credentialOwner(), token = getToken();
   const route = decision ?? st.routes[conversation];
   const todoId = routeTodoId(route);

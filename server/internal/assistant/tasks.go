@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
@@ -505,7 +506,7 @@ type tasksState struct {
 	}
 	budget         atomic.Pointer[workflowbudget.Controller]
 	stopLoss       atomic.Pointer[stoploss.Controller]
-	agentSendWaits agentSendWaitTracker
+	replyWaits     agentwait.ReplyWaits
 	mu             sync.Mutex
 	closedTurnLogs []closedTurnLog // least recently seen first, protected by mu
 	// recoverBefore excludes starts admitted by this service before its background loops begin.
@@ -1742,39 +1743,14 @@ func (s *Service) taskRoutes() {
 			writeTypedNothing(w, http.StatusForbidden, "", errors.New("read-only role cannot send"))
 			return
 		}
-		var in struct {
-			TodoID       string                             `json:"todo_id"`
-			Text         string                             `json:"text"`
-			AskedAt      string                             `json:"asked_at"`
-			Verification bool                               `json:"verification"`
-			Images       []assistantwire.TodoAskAnswerImage `json:"images"`
-		}
-		ctx, ok := taskapp.DecodeConversationRoute(r.Context(), w, r, &in, &in.TodoID, &in.Text, &in.AskedAt, &in.Verification, &in.Images)
-		if !ok {
-			return
-		}
-		var it FeedItem
-		var answered assistantwire.TodoAskAnswered // a decision's answer recorded, not yet with its Agent: pending (#25289)
-		var err error
-		if in.Verification {
-			it, err = s.routeVerificationFeedback(withOwnerDecisionAnswer(ctx), r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
-		} else if in.AskedAt != "" {
-			it, answered, err = s.routeDecisionAnswer(ctx, r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
-		} else {
-			it, err = s.routeToTask(ctx, r.PathValue("id"), in.TodoID, in.Text)
-		}
-		if err != nil { // 409 with delivered: send_in_doubt for words that may be with the Agent (todo_write_outcome.go)
-			keys := routeInDoubtKeys
-			if in.AskedAt != "" { // words that answer a decision, which may still show when they could not be recorded
-				keys = answerInDoubtKeys
-			}
-			writeRouteError(w, err, keys)
-			return
-		} else if answered.Delivered == "pending" {
-			apierr.WriteJSON(w, map[string]any{"item": it, "delivered": "pending", "delivery_ref": answered.DeliveryRef})
-			return
-		}
-		apierr.WriteJSON(w, map[string]any{"item": it})
+		taskapp.RouteConversation(w, r, s.startEventWrite, s.routeVerificationFeedback, s.routeDecisionAnswer, s.routeToTask,
+			writeTypedNothing, func(err error, answer bool) {
+				keys := routeInDoubtKeys
+				if answer {
+					keys = answerInDoubtKeys
+				}
+				writeRouteError(w, err, keys)
+			})
 	})
 }
 

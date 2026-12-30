@@ -1142,9 +1142,15 @@ func TestUngroupRestoresFormerlyPinnedConversations(t *testing.T) {
 		initial.Groups = g.Grouped([]w.ConversationGroup{{Tag: "work", Color: "blue"}}, nil)
 		// Move pin-0 into "work" from Pinned, then backfill Pinned back to full Limit (100).
 		initial.Lists.DropForGroup("pin-0")
-		initial.Leaders = append(initial.Leaders, "pin-0")
 		initial.Lists.SetPins(append(initial.Lists.Pins(), w.ConversationPin{ConversationID: wireids.ConversationID(second), MachineID: "mac"}))
 		seed(t, store, initial)
+		// Ensure pin-0 holds a resident seat on the persisted profile without touching a new .Leaders selector.
+		var raw map[string]any
+		if _, err := store.Setting(t.Context(), settings.ProfileKey, &raw); err != nil {
+			t.Fatal(err)
+		}
+		raw["leaders"] = []string{"pin-0"}
+		g.Put(t, store, settings.ProfileKey, raw)
 		g.Put(t, store, convtags.BookKey, map[string]any{
 			"pin-0": map[string]any{"machine_id": "mac", "tags": []string{"work"}, "by": "user"},
 		})
@@ -1256,8 +1262,11 @@ func TestUngroupRestoresFormerlyPinnedConversations(t *testing.T) {
 			t.Fatalf("PUT ungroup = %d %s", ugRec.Code, ugRec.Body)
 		}
 		after := profile(t, st)
-		if convpins.HasPin(after.Lists.Pins(), "old-dir-0001") || slices.Contains(after.Leaders, "old-dir-0001") {
-			t.Fatalf("ungroup revived handed-off old direction: pins=%+v leaders=%v", after.Lists.Pins(), after.Leaders)
+		stored := g.Read[struct {
+			IDs []string `json:"leaders"`
+		}](t, st, settings.ProfileKey)
+		if convpins.HasPin(after.Lists.Pins(), "old-dir-0001") || slices.Contains(stored.IDs, "old-dir-0001") {
+			t.Fatalf("ungroup revived handed-off old direction: pins=%+v leaders=%v", after.Lists.Pins(), stored.IDs)
 		}
 	})
 }

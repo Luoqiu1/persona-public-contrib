@@ -193,11 +193,11 @@ func runSupervisePass(t *testing.T, hub *backlogHub, st assistant.Store, fn func
 		svc.Run(ctx)
 	}()
 	synctest.Wait()
-	time.Sleep(5 * time.Millisecond)
+	<-time.After(5 * time.Millisecond)
 	synctest.Wait()
 	if fn != nil {
 		fn(svc)
-		time.Sleep(5 * time.Millisecond)
+		<-time.After(5 * time.Millisecond)
 		synctest.Wait()
 	}
 	cancel()
@@ -336,7 +336,7 @@ func TestAutomaticEstimateOverrunCheckpointEndToEnd(t *testing.T) {
 				t.Fatalf("extended estimate fired immediately: sends=%d", got)
 			}
 			// Advance 46m past the explicit override: fires once more at 1x.
-			time.Sleep(46 * time.Minute)
+			<-time.After(46 * time.Minute)
 			nowAfter := time.Now().UTC()
 			hub3x.mu.Lock()
 			for i := range hub3x.sessions {

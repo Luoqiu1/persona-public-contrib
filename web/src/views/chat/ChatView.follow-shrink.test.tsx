@@ -341,4 +341,38 @@ describe("ChatView stays at the end while content shrinks", () => {
     });
     expect(scroller.scrollTop).toBe(1200);
   });
+
+  it("ignores persona:html-card-resize while a Jump-to-bottom navigation is active", () => {
+    const scroller = openAtEnd();
+    const embed = document.createElement("div");
+    embed.setAttribute("data-agent-embed", "ready");
+    scroller.append(embed);
+
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, size.clientHeight);
+      if (this === embed) return new DOMRect(0, 180, 800, 320);
+      return new DOMRect();
+    });
+
+    // Leave the end so the Jump-to-bottom pill is shown.
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+      scroller.scrollTop = 200;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const jumpBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(jumpLabel(false)));
+    expect(jumpBtn).toBeTruthy();
+
+    // Start a jump-to-bottom glide (non-reduced motion uses glide).
+    act(() => {
+      jumpBtn!.click();
+    });
+
+    // An embed resize firing mid-navigation must not abort the jump or clear its target.
+    act(() => {
+      embed.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+    // The jump-to-bottom pill stays dismissed (navigation was not aborted back to reading/away).
+    expect(host.textContent).not.toContain(jumpLabel(false));
+  });
 });

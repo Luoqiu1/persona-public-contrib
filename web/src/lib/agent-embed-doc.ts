@@ -531,7 +531,9 @@ export function releaseAgentEmbedPendingShrink(
   return {
     state: { settled: prev.settled, renderedHeight: appliedH, pendingShrink: nextPending },
     changed: appliedH !== currH,
-    dispatchAnchor: appliedH !== currH && input.visible,
+    // Scroll-driven shrink release must not emit `persona:html-card-resize`, so it never
+    // cancels an active message-navigation glide or landing in ChatView (mirrors HtmlCard).
+    dispatchAnchor: false,
     captureAnchor: appliedH !== currH && input.visible,
   };
 }

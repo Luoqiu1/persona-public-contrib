@@ -229,9 +229,6 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
       );
       pendingShrinkRef.current = next.state.pendingShrink;
       if (!next.changed) return;
-      if (next.dispatchAnchor && boxEl) {
-        boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
-      }
       if (next.captureAnchor && anchorBefore) {
         pendingAnchorRef.current = {
           sc,

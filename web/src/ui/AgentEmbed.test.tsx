@@ -471,13 +471,14 @@ describe("Markdown <agent-embed> integration", () => {
       expect(resizeEvents).toHaveLength(1);
       expect(iframe.style.height).toBe("600px");
 
-      // Scrolling up creates space below the viewport (belowSpace = 400 >= 340) and releases the deferred shrink.
+      // Scrolling up creates space below the viewport (belowSpace = 400 >= 340) and releases the deferred shrink
+      // without dispatching persona:html-card-resize (so scroll-driven releases never cancel active navigation).
       scScrollTop = scScrollHeight - scClientHeight - 400;
       await act(async () => {
         sc.dispatchEvent(new Event("scroll"));
       });
       expect(iframe.style.height).toBe("260px");
-      expect(resizeEvents).toHaveLength(2);
+      expect(resizeEvents).toHaveLength(1);
     } finally {
       await act(async () => {
         localRoot.unmount();

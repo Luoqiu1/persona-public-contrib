@@ -2672,6 +2672,15 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
       }, UNFOLD_PAUSE);
     };
     const onHtmlCardResize = (e: Event) => {
+      // Never abort an active message jump/glide or target landing when an embedded card resizes mid-navigation.
+      if (
+        gliding.current ||
+        landing.current ||
+        scrollMode.current === "jumping_to_end" ||
+        scrollMode.current === "landing_target"
+      ) {
+        return;
+      }
       const target = e.target instanceof Element ? e.target : null;
       const card = target?.closest("[data-assistant-card='html'], [data-agent-embed='ready']") ?? target;
       if (!card || !sc.contains(card)) return;

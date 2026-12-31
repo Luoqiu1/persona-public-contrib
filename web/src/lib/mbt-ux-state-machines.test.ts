@@ -1035,8 +1035,11 @@ describe("real Web UX state machines (MBT)", () => {
           if (shrinkApplied > Math.floor(Math.max(0, action.belowSpace))) {
             problems.push(`scroll_release shrink (${shrinkApplied}) exceeded available belowSpace (${action.belowSpace})`);
           }
-          if (!action.visible && (observed.dispatchAnchor || observed.captureAnchor)) {
-            problems.push("off-screen scroll_release must not dispatch persona:html-card-resize");
+          if (observed.dispatchAnchor) {
+            problems.push("scroll_release must never dispatch persona:html-card-resize (must not cancel navigation)");
+          }
+          if (!action.visible && observed.captureAnchor) {
+            problems.push("off-screen scroll_release must not capture top anchor");
           }
         }
         if (observed.changed && observed.renderedHeight === stateBefore.renderedHeight && stateBefore.settled) {

@@ -2,7 +2,7 @@
 // Fetches the local HTML through the hub's authenticated file endpoint (capped at 2 MB), injects
 // theme tokens + ResizeObserver + strict CSP, and degrades to a clickable file card on failure.
 
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import { errorText, fileDownloadURL, HubTimeoutError, isAbort, READ_TIMEOUT_MS } from "../lib/api";
 import { fetchWithAuth } from "../lib/url-sign";
@@ -31,6 +31,23 @@ const ALLOWED_HTML_MIMES = [
 ] as const;
 
 export const AGENT_EMBED_SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox";
+
+const DEFAULT_AGENT_EMBED_HEIGHT = 160;
+
+/** Finds the nearest scrollable ancestor (preferring Persona's chat scroll container) for scroll-jump compensation. */
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  if (typeof window === "undefined") return null;
+  let cur = el?.parentElement ?? null;
+  while (cur) {
+    if (cur.hasAttribute("data-chat-scroll")) return cur;
+    const overflowY = window.getComputedStyle(cur).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") && cur.scrollHeight > cur.clientHeight + 1) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
+}
 
 function makeNonce(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -98,14 +115,124 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
     state: { status: "idle" },
   });
   const state: LoadState = stateEntry.key === targetKey ? stateEntry.state : { status: "idle" };
-  const [measuredHeight, setMeasuredHeight] = useState<number>(160);
+  const [renderedHeight, setRenderedHeight] = useState<number>(DEFAULT_AGENT_EMBED_HEIGHT);
   const narrow = useNarrowViewport();
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const renderedHeightRef = useRef<number>(DEFAULT_AGENT_EMBED_HEIGHT);
+  const rawMeasuredHeightRef = useRef<number | null>(null);
+  const settledRef = useRef<boolean>(false);
+  const pendingShrinkRef = useRef<number | null>(null);
+  const pendingAnchorRef = useRef<{ sc: HTMLElement; boxTopBefore: number; scTopBefore: number } | null>(null);
   const nonceRef = useRef<string>("");
   if (!nonceRef.current) nonceRef.current = makeNonce();
   const nonce = nonceRef.current;
   const loadedKeyRef = useRef<string>("");
   const latestThemeRef = useRef<ThemeSnapshot>(readPageThemeTokens());
+
+  const applyMeasuredHeight = useCallback(
+    (rawH: number) => {
+      rawMeasuredHeightRef.current = rawH;
+      const targetH = Math.max(AGENT_EMBED_MIN_HEIGHT, clampAgentEmbedHeight(rawH, narrow));
+      if (!settledRef.current) {
+        settledRef.current = true;
+        renderedHeightRef.current = targetH;
+        pendingShrinkRef.current = null;
+        setRenderedHeight(targetH);
+        return;
+      }
+      const currH = renderedHeightRef.current;
+      if (targetH === currH) {
+        pendingShrinkRef.current = null;
+        return;
+      }
+      const boxEl = boxRef.current;
+      const sc = findScrollParent(boxEl);
+      if (boxEl) {
+        boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+      }
+      let appliedH = targetH;
+      if (sc && targetH < currH && sc.scrollHeight > sc.clientHeight) {
+        // Avoid browser scrollTop clamping when shrinking near the bottom of a scrollable container:
+        // only shrink by the available space below the viewport, deferring any excess until the user scrolls.
+        const belowSpace = Math.max(0, sc.scrollHeight - (sc.scrollTop + sc.clientHeight));
+        const maxShrink = Math.floor(belowSpace);
+        if (currH - targetH > maxShrink) {
+          appliedH = Math.max(targetH, currH - maxShrink);
+          pendingShrinkRef.current = targetH;
+        } else {
+          pendingShrinkRef.current = null;
+        }
+      } else {
+        pendingShrinkRef.current = null;
+      }
+      if (appliedH === currH) return;
+      if (boxEl && sc) {
+        pendingAnchorRef.current = {
+          sc,
+          boxTopBefore: boxEl.getBoundingClientRect().top,
+          scTopBefore: sc.getBoundingClientRect().top,
+        };
+      }
+      renderedHeightRef.current = appliedH;
+      setRenderedHeight(appliedH);
+    },
+    [narrow],
+  );
+
+  useLayoutEffect(() => {
+    const pending = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    if (!pending || !boxRef.current || !pending.sc.isConnected) return;
+    const boxTopAfter = boxRef.current.getBoundingClientRect().top;
+    const scTopAfter = pending.sc.getBoundingClientRect().top;
+    const drift = (boxTopAfter - scTopAfter) - (pending.boxTopBefore - pending.scTopBefore);
+    if (Math.abs(drift) >= 0.5) {
+      pending.sc.scrollTop += drift;
+    }
+  }, [renderedHeight]);
+
+  // Re-clamp when the viewport crosses the narrow/wide breakpoint.
+  useEffect(() => {
+    if (state.status !== "ready" || rawMeasuredHeightRef.current === null) return;
+    applyMeasuredHeight(rawMeasuredHeightRef.current);
+  }, [state.status, narrow, applyMeasuredHeight]);
+
+  // Release any deferred shrink smoothly once the user scrolls away from the bottom edge.
+  useEffect(() => {
+    if (state.status !== "ready") return;
+    const sc = findScrollParent(boxRef.current);
+    if (!sc) return;
+    const onScroll = () => {
+      const targetH = pendingShrinkRef.current;
+      if (targetH === null) return;
+      const currH = renderedHeightRef.current;
+      if (targetH >= currH) {
+        pendingShrinkRef.current = null;
+        return;
+      }
+      const belowSpace = Math.max(0, sc.scrollHeight - (sc.scrollTop + sc.clientHeight));
+      const maxShrink = Math.floor(belowSpace);
+      if (maxShrink <= 0) return;
+      const appliedH = Math.max(targetH, currH - maxShrink);
+      if (appliedH === targetH) pendingShrinkRef.current = null;
+      if (appliedH !== currH) {
+        const boxEl = boxRef.current;
+        if (boxEl) {
+          boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+          pendingAnchorRef.current = {
+            sc,
+            boxTopBefore: boxEl.getBoundingClientRect().top,
+            scTopBefore: sc.getBoundingClientRect().top,
+          };
+        }
+        renderedHeightRef.current = appliedH;
+        setRenderedHeight(appliedH);
+      }
+    };
+    sc.addEventListener("scroll", onScroll, { passive: true });
+    return () => sc.removeEventListener("scroll", onScroll);
+  }, [state.status, targetKey, reloadCount]);
 
   // Reset approval and cached fetch key when the target path or machine changes.
   useEffect(() => {
@@ -149,7 +276,12 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
         const snap = readPageThemeTokens();
         latestThemeRef.current = snap;
         loadedKeyRef.current = fetchKey;
-        setMeasuredHeight(160);
+        rawMeasuredHeightRef.current = null;
+        settledRef.current = false;
+        pendingShrinkRef.current = null;
+        pendingAnchorRef.current = null;
+        renderedHeightRef.current = DEFAULT_AGENT_EMBED_HEIGHT;
+        setRenderedHeight(DEFAULT_AGENT_EMBED_HEIGHT);
         setStateEntry({ key: targetKey, state: { status: "ready", html, initialTheme: snap } });
       } catch (err) {
         if (!alive || closed.signal.aborted) return;
@@ -214,12 +346,12 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
       const data = event.data as { __personaAgentEmbed?: unknown; nonce?: unknown; kind?: unknown; height?: unknown } | null;
       if (!data || data.__personaAgentEmbed !== true || data.nonce !== nonce) return;
       if (data.kind === "resize" && typeof data.height === "number" && Number.isFinite(data.height) && data.height > 0) {
-        setMeasuredHeight(Math.ceil(data.height));
+        applyMeasuredHeight(Math.ceil(data.height));
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [state.status, nonce]);
+  }, [state.status, nonce, applyMeasuredHeight]);
 
   const name = fileName(path);
   const openLocalFile = () => {
@@ -322,10 +454,10 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
     );
   }
 
-  const height = Math.max(AGENT_EMBED_MIN_HEIGHT, clampAgentEmbedHeight(measuredHeight, narrow));
+  const height = Math.max(AGENT_EMBED_MIN_HEIGHT, clampAgentEmbedHeight(renderedHeight, narrow));
 
   return (
-    <div className="not-prose my-2 w-full min-w-0" data-agent-embed="ready" data-agent-embed-path={path}>
+    <div ref={boxRef} className="not-prose my-2 w-full min-w-0" data-agent-embed="ready" data-agent-embed-path={path}>
       <iframe
         ref={iframeRef}
         title={name}

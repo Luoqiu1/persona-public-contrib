@@ -382,4 +382,156 @@ describe("Markdown <agent-embed> integration", () => {
     expect(host.querySelector("iframe")).toBeNull();
     expect(host.querySelector('[data-agent-embed="gated"]')).not.toBeNull();
   });
+
+  it("dispatches persona:html-card-resize after initial settle, compensates top drift, and defers bottom-edge shrink until scrolled away", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(makeHtmlResponse("<div>Tabbed widget</div>"));
+
+    const sc = document.createElement("div");
+    sc.setAttribute("data-chat-scroll", "");
+    let scScrollHeight = 1200;
+    const scClientHeight = 600;
+    let scScrollTop = 600; // pinned at bottom (belowSpace = 0)
+    Object.defineProperty(sc, "scrollHeight", { configurable: true, get: () => scScrollHeight });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, get: () => scClientHeight });
+    Object.defineProperty(sc, "scrollTop", {
+      configurable: true,
+      get: () => scScrollTop,
+      set: (v: number) => {
+        scScrollTop = Math.max(0, Math.min(v, Math.max(0, scScrollHeight - scClientHeight)));
+      },
+    });
+    host.append(sc);
+
+    const resizeEvents: Event[] = [];
+    sc.addEventListener("persona:html-card-resize", (e) => resizeEvents.push(e));
+
+    const localRoot = createRoot(sc);
+    try {
+      await act(async () => {
+        localRoot.render(
+          <AgentEmbed
+            mid="m1"
+            cwd="/Users/alice"
+            path="/Users/alice/.gemini/antigravity/brain/c1/tabs.html"
+          />,
+        );
+      });
+      await settle();
+
+      const box = sc.querySelector<HTMLElement>('[data-agent-embed="ready"]')!;
+      const iframe = sc.querySelector("iframe")!;
+      expect(box).not.toBeNull();
+      expect(iframe).not.toBeNull();
+      const nonceMatch = /"nonce":"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "");
+      const nonce = nonceMatch![1];
+      const fakeWindow = { postMessage: vi.fn() };
+      Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWindow });
+
+      const sendResize = async (height: number) => {
+        await act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: fakeWindow as unknown as Window,
+              data: { __personaAgentEmbed: true, nonce, kind: "resize", height },
+            }),
+          );
+        });
+      };
+
+      // Initial settle applies measured height without firing a post-settle resize event.
+      await sendResize(320);
+      expect(iframe.style.height).toBe("320px");
+      expect(resizeEvents).toHaveLength(0);
+
+      // Post-settle tab growth dispatches persona:html-card-resize and compensates top-edge drift.
+      let boxTop = 180;
+      vi.spyOn(sc, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 800, scClientHeight));
+      let reads = 0;
+      const boxRectSpy = vi.spyOn(box, "getBoundingClientRect").mockImplementation(() => {
+        reads += 1;
+        // First read (before render) sees boxTop; second read (in useLayoutEffect) simulates +24px drift.
+        return reads === 1 ? new DOMRect(0, boxTop, 800, 320) : new DOMRect(0, boxTop + 24, 800, 600);
+      });
+      scScrollHeight = 1480;
+
+      await sendResize(600);
+      expect(iframe.style.height).toBe("600px");
+      expect(resizeEvents).toHaveLength(1);
+      expect(resizeEvents[0].target).toBe(box);
+      expect(scScrollTop).toBe(624);
+
+      // Reset rect spy to steady geometry for shrink checks.
+      boxTop = 180;
+      boxRectSpy.mockImplementation(() => new DOMRect(0, boxTop, 800, 600));
+
+      // At the bottom of the scrollable container (belowSpace = 0), shrinking from 600 -> 260 is deferred.
+      scScrollTop = scScrollHeight - scClientHeight;
+      await sendResize(260);
+      expect(resizeEvents).toHaveLength(2);
+      expect(iframe.style.height).toBe("600px");
+
+      // Scrolling up creates space below the viewport (belowSpace = 400 >= 340) and releases the deferred shrink.
+      scScrollTop = scScrollHeight - scClientHeight - 400;
+      await act(async () => {
+        sc.dispatchEvent(new Event("scroll"));
+      });
+      expect(iframe.style.height).toBe("260px");
+      expect(resizeEvents).toHaveLength(3);
+    } finally {
+      await act(async () => {
+        localRoot.unmount();
+      });
+    }
+  });
+
+  it("applies height shrink immediately when the scroll container is not scrollable", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(makeHtmlResponse("<div>Short chat</div>"));
+
+    const sc = document.createElement("div");
+    sc.setAttribute("data-chat-scroll", "");
+    Object.defineProperty(sc, "scrollHeight", { configurable: true, value: 500 });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(sc, "scrollTop", { configurable: true, writable: true, value: 0 });
+    host.append(sc);
+
+    const localRoot = createRoot(sc);
+    try {
+      await act(async () => {
+        localRoot.render(
+          <AgentEmbed
+            mid="m1"
+            cwd="/Users/alice"
+            path="/Users/alice/.gemini/antigravity/brain/c1/non-scrollable.html"
+          />,
+        );
+      });
+      await settle();
+
+      const iframe = sc.querySelector("iframe")!;
+      const nonce = /"nonce":"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")![1];
+      const fakeWindow = { postMessage: vi.fn() };
+      Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWindow });
+
+      const sendResize = async (height: number) => {
+        await act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: fakeWindow as unknown as Window,
+              data: { __personaAgentEmbed: true, nonce, kind: "resize", height },
+            }),
+          );
+        });
+      };
+
+      await sendResize(360);
+      expect(iframe.style.height).toBe("360px");
+
+      await sendResize(200);
+      expect(iframe.style.height).toBe("200px");
+    } finally {
+      await act(async () => {
+        localRoot.unmount();
+      });
+    }
+  });
 });

@@ -2666,7 +2666,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
     };
     const onHtmlCardResize = (e: Event) => {
       const target = e.target instanceof Element ? e.target : null;
-      const card = target?.closest("[data-assistant-card='html']") ?? target;
+      const card = target?.closest("[data-assistant-card='html'], [data-agent-embed='ready']") ?? target;
       if (!card || !sc.contains(card)) return;
       cancelNavigation();
       atEnd.current = false;

@@ -215,6 +215,25 @@ window.addEventListener("message",function(e){
   if(!m||m.__personaAgentEmbed!==true||m.nonce!==CFG.nonce)return;
   if(m.kind==="theme")applyTheme(m.dark,m.vars);
 });
+D.addEventListener("click",function(e){
+  if(e.defaultPrevented)return;
+  var t=e.target;
+  if(!t||typeof t.closest!=="function")return;
+  var label=t.closest("label");
+  if(!label)return;
+  var nested=t.closest("a,button,input,select,textarea");
+  if(nested&&nested!==label)return;
+  var ctrl=label.control;
+  if(!ctrl){
+    var forId=label.getAttribute("for");
+    if(forId)ctrl=D.getElementById(forId);
+  }
+  if(ctrl&&!ctrl.disabled&&typeof ctrl.focus==="function"){
+    try{ctrl.focus(e.detail>0?{preventScroll:true,focusVisible:false}:{preventScroll:true});}catch(err){
+      try{ctrl.focus({preventScroll:true});}catch(err2){}
+    }
+  }
+},true);
 var lastH=-1;
 var rafId=0;
 function measure(){

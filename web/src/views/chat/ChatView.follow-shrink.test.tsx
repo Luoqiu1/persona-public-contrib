@@ -218,4 +218,43 @@ describe("ChatView stays at the end while content shrinks", () => {
     act(() => sizesChanged());
     expect(paragraph()!.getBoundingClientRect().top).toBe(before);
   });
+
+  it("anchors [data-agent-embed='ready'] on persona:html-card-resize instead of snapping to the bottom", () => {
+    const scroller = openAtEnd();
+    const embed = document.createElement("div");
+    embed.setAttribute("data-agent-embed", "ready");
+    const inner = document.createElement("iframe");
+    embed.append(inner);
+    scroller.append(embed);
+
+    let embedTop = 180;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, size.clientHeight);
+      if (this === embed) return new DOMRect(0, embedTop, 800, 320);
+      return new DOMRect();
+    });
+
+    // While pinned at the bottom (atEnd = true, scrollTop = 1200), an AgentEmbed grows by +400px on a tab switch.
+    act(() => {
+      inner.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+    size.scrollHeight = 2400;
+    act(() => sizesChanged());
+    // Must stay anchored at 1200 rather than jumping to the new bottom (1600).
+    expect(scroller.scrollTop).toBe(1200);
+
+    // If layout shifts the embed top edge downward by +30px during resize, anchor compensation keeps it pinned at 180.
+    embedTop = 210;
+    act(() => sizesChanged());
+    expect(scroller.scrollTop).toBe(1230);
+
+    // On subsequent shrink (-300px) with embed still anchored, ChatView does not snap back to the end.
+    embedTop = 180;
+    act(() => {
+      embed.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+    size.scrollHeight = 2100;
+    act(() => sizesChanged());
+    expect(scroller.scrollTop).toBe(1230);
+  });
 });

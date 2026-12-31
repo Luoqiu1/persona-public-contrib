@@ -12,6 +12,7 @@ import type { Item, Session } from "../../lib/types";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
+  g.CSS ??= { escape: (s: string) => s.replace(/["\\]/g, "\\$&") };
   g.matchMedia = (q: string) => ({ matches: q.includes("pointer: fine"), addEventListener() {}, removeEventListener() {} });
   const observers: Array<(entries: ResizeObserverEntry[]) => void> = [];
   g.__resizeObservers = observers;
@@ -374,5 +375,81 @@ describe("ChatView stays at the end while content shrinks", () => {
     });
     // The jump-to-bottom pill stays dismissed (navigation was not aborted back to reading/away).
     expect(host.textContent).not.toContain(jumpLabel(false));
+  });
+
+  it("does not abort an in-flight async target navigation (?at= / history fetch) when persona:html-card-resize fires", async () => {
+    size = { scrollHeight: 2000, clientHeight: 800 };
+    let resolveEarlier!: (page: symbol | undefined) => void;
+    let loadEarlierCalls = 0;
+    const olderItem: Item = { id: "u1#0", seq: 10, ts: "2026-11-21T08:00:00Z", role: "user", kind: "text", text: "earlier target message" };
+    Object.assign(transcript, {
+      items: currentItems,
+      history: "h1",
+      replaceEpoch: 0,
+      replacing: false,
+      loading: false,
+      firstRead: true,
+      hasMore: true,
+      loadingEarlier: false,
+      earlierPage: undefined,
+      streaming: "",
+      streamEnded: false,
+      loadEarlier: () => {
+        loadEarlierCalls += 1;
+        return new Promise<symbol | undefined>((resolve) => {
+          resolveEarlier = resolve;
+        });
+      },
+    });
+    act(() => applyCompleteSessions([row]));
+    // Open with a deep-link target `landAt="u1#0"` that is not yet in `currentItems`, triggering async history paging.
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage landAt="u1#0" />));
+
+    // Flush lazy module imports (`land-message`, `chat-search-history`) so `loadEarlier` starts.
+    vi.useRealTimers();
+    for (let i = 0; i < 15 && loadEarlierCalls === 0; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    }
+    expect(loadEarlierCalls).toBe(1);
+
+    const scroller = host.querySelector<HTMLElement>("[data-chat-scroll]")!;
+    const embed = document.createElement("div");
+    embed.setAttribute("data-agent-embed", "ready");
+    scroller.append(embed);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, size.clientHeight);
+      if (this === embed) return new DOMRect(0, 180, 800, 320);
+      return new DOMRect(0, 200, 800, 40);
+    });
+
+    // While the async navigation is still awaiting earlier history, a visible AgentEmbed resizes:
+    // this must NOT cancel the navigation epoch or abort the pending target landing.
+    act(() => {
+      embed.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+
+    // Deliver the earlier page containing `u1#0` and finish the navigation.
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = vi.fn();
+    try {
+      const page = Symbol("earlier-page");
+      Object.assign(transcript, { items: [olderItem, ...currentItems], hasMore: false, earlierPage: page });
+      act(() => root.render(<ChatView mid="mac" sid="s1" inPage landAt="u1#0" />));
+      await act(async () => {
+        resolveEarlier(page);
+      });
+      for (let i = 0; i < 25 && !scroller.querySelector("[data-search-hit]"); i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 20));
+        });
+      }
+
+      // The target row was still reached and highlighted (`data-search-hit`), proving navigation was not aborted.
+      expect(scroller.querySelector("[data-search-hit]")).not.toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

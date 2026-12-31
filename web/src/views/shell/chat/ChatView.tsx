@@ -2672,10 +2672,15 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
       }, UNFOLD_PAUSE);
     };
     const onHtmlCardResize = (e: Event) => {
-      // Never abort an active message jump/glide or target landing when an embedded card resizes mid-navigation.
+      // Never disturb an active or pending message navigation (rail/search fetch, target landing,
+      // jump-to-bottom glide, or remembered reading-place restore) when an embedded card resizes.
       if (
         gliding.current ||
         landing.current ||
+        railRead.current ||
+        pendingTarget.current ||
+        jumping.current ||
+        kept.current.place ||
         scrollMode.current === "jumping_to_end" ||
         scrollMode.current === "landing_target"
       ) {
@@ -2692,7 +2697,9 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
         }
       }
       const was = atEnd.current || resizeWasAtEnd.current;
-      cancelNavigation();
+      // Clear only prior disclosure anchors rather than calling cancelNavigation(), so an in-flight
+      // async jump (whose navigation epoch was minted by beginNavigation()) is never aborted.
+      clearDisclosureAnchor();
       atEnd.current = false;
       resizeWasAtEnd.current = was;
       scrollMode.current = "disclosure_anchored";

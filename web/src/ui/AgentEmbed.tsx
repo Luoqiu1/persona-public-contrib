@@ -8,11 +8,11 @@ import { errorText, fileDownloadURL, HubTimeoutError, isAbort, READ_TIMEOUT_MS }
 import { fetchWithAuth } from "../lib/url-sign";
 import { AGENT_EMBED_MAX_BYTES, isTrustedAgentEmbedPath } from "../lib/agent-embed";
 import {
-  AGENT_EMBED_MIN_HEIGHT,
   AGENT_EMBED_NARROW_BREAKPOINT_PX,
   buildAgentEmbedDocument,
-  clampAgentEmbedHeight,
   mapPersonaToAntigravityThemeVars,
+  releaseAgentEmbedPendingShrink,
+  stepAgentEmbedResize,
 } from "../lib/agent-embed-doc";
 import { boundedBlobReader } from "../lib/bounded-blob";
 import { fileName } from "../lib/files";
@@ -147,57 +147,43 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
   const applyMeasuredHeight = useCallback(
     (rawH: number) => {
       rawMeasuredHeightRef.current = rawH;
-      const targetH = Math.max(AGENT_EMBED_MIN_HEIGHT, clampAgentEmbedHeight(rawH, narrow));
-      if (!settledRef.current) {
-        settledRef.current = true;
-        renderedHeightRef.current = targetH;
-        pendingShrinkRef.current = null;
-        setRenderedHeight(targetH);
-        return;
-      }
-      const currH = renderedHeightRef.current;
-      if (targetH === currH) {
-        pendingShrinkRef.current = null;
-        return;
-      }
       const boxEl = boxRef.current;
       const sc = findScrollParent(boxEl);
       const anchorBefore = boxEl && sc ? measureScrollAnchor(boxEl, sc) : null;
-      if (anchorBefore && !anchorBefore.visible) {
-        pendingShrinkRef.current = null;
-        pendingAnchorRef.current = null;
-        renderedHeightRef.current = targetH;
-        setRenderedHeight(targetH);
-        return;
-      }
-      if (boxEl) {
+      const visible = anchorBefore ? anchorBefore.visible : true;
+      const scrollable = Boolean(sc && sc.scrollHeight > sc.clientHeight);
+      const belowSpace = sc ? Math.max(0, sc.scrollHeight - (sc.scrollTop + sc.clientHeight)) : 0;
+      const next = stepAgentEmbedResize(
+        {
+          settled: settledRef.current,
+          renderedHeight: renderedHeightRef.current,
+          pendingShrink: pendingShrinkRef.current,
+        },
+        {
+          rawHeight: rawH,
+          narrowViewport: narrow,
+          visible,
+          scrollable,
+          belowSpace,
+        },
+      );
+      settledRef.current = next.state.settled;
+      pendingShrinkRef.current = next.state.pendingShrink;
+      if (!next.changed) return;
+      if (next.dispatchAnchor && boxEl) {
         boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
       }
-      let appliedH = targetH;
-      if (sc && targetH < currH && sc.scrollHeight > sc.clientHeight) {
-        // Avoid browser scrollTop clamping when shrinking near the bottom of a scrollable container:
-        // only shrink by the available space below the viewport, deferring any excess until the user scrolls.
-        const belowSpace = Math.max(0, sc.scrollHeight - (sc.scrollTop + sc.clientHeight));
-        const maxShrink = Math.floor(belowSpace);
-        if (currH - targetH > maxShrink) {
-          appliedH = Math.max(targetH, currH - maxShrink);
-          pendingShrinkRef.current = targetH;
-        } else {
-          pendingShrinkRef.current = null;
-        }
-      } else {
-        pendingShrinkRef.current = null;
-      }
-      if (appliedH === currH) return;
-      if (anchorBefore && sc) {
+      if (next.captureAnchor && anchorBefore && sc) {
         pendingAnchorRef.current = {
           sc,
           boxTopBefore: anchorBefore.boxTop,
           scTopBefore: anchorBefore.scTop,
         };
+      } else {
+        pendingAnchorRef.current = null;
       }
-      renderedHeightRef.current = appliedH;
-      setRenderedHeight(appliedH);
+      renderedHeightRef.current = next.state.renderedHeight;
+      setRenderedHeight(next.state.renderedHeight);
     },
     [narrow],
   );
@@ -226,32 +212,35 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
     const sc = findScrollParent(boxRef.current);
     if (!sc) return;
     const onScroll = () => {
-      const targetH = pendingShrinkRef.current;
-      if (targetH === null) return;
-      const currH = renderedHeightRef.current;
-      if (targetH >= currH) {
-        pendingShrinkRef.current = null;
-        return;
-      }
+      if (pendingShrinkRef.current === null) return;
+      const boxEl = boxRef.current;
+      const anchorBefore = boxEl ? measureScrollAnchor(boxEl, sc) : null;
       const belowSpace = Math.max(0, sc.scrollHeight - (sc.scrollTop + sc.clientHeight));
-      const maxShrink = Math.floor(belowSpace);
-      if (maxShrink <= 0) return;
-      const appliedH = Math.max(targetH, currH - maxShrink);
-      if (appliedH === targetH) pendingShrinkRef.current = null;
-      if (appliedH !== currH) {
-        const boxEl = boxRef.current;
-        const anchorBefore = boxEl ? measureScrollAnchor(boxEl, sc) : null;
-        if (boxEl && anchorBefore?.visible) {
-          boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
-          pendingAnchorRef.current = {
-            sc,
-            boxTopBefore: anchorBefore.boxTop,
-            scTopBefore: anchorBefore.scTop,
-          };
-        }
-        renderedHeightRef.current = appliedH;
-        setRenderedHeight(appliedH);
+      const next = releaseAgentEmbedPendingShrink(
+        {
+          settled: settledRef.current,
+          renderedHeight: renderedHeightRef.current,
+          pendingShrink: pendingShrinkRef.current,
+        },
+        {
+          visible: Boolean(anchorBefore?.visible),
+          belowSpace,
+        },
+      );
+      pendingShrinkRef.current = next.state.pendingShrink;
+      if (!next.changed) return;
+      if (next.dispatchAnchor && boxEl) {
+        boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
       }
+      if (next.captureAnchor && anchorBefore) {
+        pendingAnchorRef.current = {
+          sc,
+          boxTopBefore: anchorBefore.boxTop,
+          scTopBefore: anchorBefore.scTop,
+        };
+      }
+      renderedHeightRef.current = next.state.renderedHeight;
+      setRenderedHeight(next.state.renderedHeight);
     };
     sc.addEventListener("scroll", onScroll, { passive: true });
     return () => sc.removeEventListener("scroll", onScroll);
@@ -477,8 +466,6 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
     );
   }
 
-  const height = Math.max(AGENT_EMBED_MIN_HEIGHT, clampAgentEmbedHeight(renderedHeight, narrow));
-
   return (
     <div ref={boxRef} className="not-prose my-2 w-full min-w-0" data-agent-embed="ready" data-agent-embed-path={path}>
       <iframe
@@ -487,7 +474,7 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
         sandbox={AGENT_EMBED_SANDBOX}
         srcDoc={doc.srcDoc}
         onLoad={() => postTheme(latestThemeRef.current)}
-        style={{ height: `${height}px` }}
+        style={{ height: `${renderedHeight}px` }}
         className="block w-full border-0 bg-transparent"
       />
     </div>

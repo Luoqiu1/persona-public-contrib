@@ -421,3 +421,117 @@ export function clampAgentEmbedHeight(measuredHeight: number, narrowViewport: bo
   if (!Number.isFinite(measuredHeight) || measuredHeight <= 0) return AGENT_EMBED_MIN_HEIGHT;
   return Math.max(AGENT_EMBED_MIN_HEIGHT, Math.min(Math.ceil(measuredHeight), max));
 }
+
+export interface AgentEmbedResizeState {
+  settled: boolean;
+  renderedHeight: number;
+  pendingShrink: number | null;
+}
+
+export interface AgentEmbedResizeInput {
+  rawHeight: number;
+  narrowViewport: boolean;
+  visible: boolean;
+  scrollable: boolean;
+  belowSpace: number;
+}
+
+export interface AgentEmbedResizeTransition {
+  state: AgentEmbedResizeState;
+  changed: boolean;
+  dispatchAnchor: boolean;
+  captureAnchor: boolean;
+}
+
+/**
+ * Pure state-transition kernel for AgentEmbed height updates (initial settle, off-screen bypass,
+ * deferred bottom-edge shrink, and visible scroll-anchor emission).
+ */
+export function stepAgentEmbedResize(
+  prev: AgentEmbedResizeState,
+  input: AgentEmbedResizeInput,
+): AgentEmbedResizeTransition {
+  const targetH = Math.max(AGENT_EMBED_MIN_HEIGHT, clampAgentEmbedHeight(input.rawHeight, input.narrowViewport));
+  if (!prev.settled) {
+    return {
+      state: { settled: true, renderedHeight: targetH, pendingShrink: null },
+      changed: true,
+      dispatchAnchor: false,
+      captureAnchor: false,
+    };
+  }
+  const currH = prev.renderedHeight;
+  if (targetH === currH) {
+    return {
+      state: { settled: true, renderedHeight: currH, pendingShrink: null },
+      changed: false,
+      dispatchAnchor: false,
+      captureAnchor: false,
+    };
+  }
+  if (!input.visible) {
+    return {
+      state: { settled: true, renderedHeight: targetH, pendingShrink: null },
+      changed: true,
+      dispatchAnchor: false,
+      captureAnchor: false,
+    };
+  }
+  let appliedH = targetH;
+  let pendingShrink: number | null = null;
+  if (targetH < currH && input.scrollable) {
+    const maxShrink = Math.floor(Math.max(0, input.belowSpace));
+    if (currH - targetH > maxShrink) {
+      appliedH = Math.max(targetH, currH - maxShrink);
+      pendingShrink = targetH;
+    }
+  }
+  if (appliedH === currH) {
+    return {
+      state: { settled: true, renderedHeight: currH, pendingShrink },
+      changed: false,
+      dispatchAnchor: false,
+      captureAnchor: false,
+    };
+  }
+  return {
+    state: { settled: true, renderedHeight: appliedH, pendingShrink },
+    changed: true,
+    dispatchAnchor: true,
+    captureAnchor: true,
+  };
+}
+
+/**
+ * Pure transition for releasing a deferred bottom-edge shrink when the user scrolls away from the end.
+ */
+export function releaseAgentEmbedPendingShrink(
+  prev: AgentEmbedResizeState,
+  input: { visible: boolean; belowSpace: number },
+): AgentEmbedResizeTransition {
+  const targetH = prev.pendingShrink;
+  if (targetH === null) {
+    return { state: prev, changed: false, dispatchAnchor: false, captureAnchor: false };
+  }
+  const currH = prev.renderedHeight;
+  if (targetH >= currH) {
+    return {
+      state: { ...prev, pendingShrink: null },
+      changed: false,
+      dispatchAnchor: false,
+      captureAnchor: false,
+    };
+  }
+  const maxShrink = Math.floor(Math.max(0, input.belowSpace));
+  if (maxShrink <= 0) {
+    return { state: prev, changed: false, dispatchAnchor: false, captureAnchor: false };
+  }
+  const appliedH = Math.max(targetH, currH - maxShrink);
+  const nextPending = appliedH === targetH ? null : targetH;
+  return {
+    state: { settled: prev.settled, renderedHeight: appliedH, pendingShrink: nextPending },
+    changed: appliedH !== currH,
+    dispatchAnchor: appliedH !== currH && input.visible,
+    captureAnchor: appliedH !== currH && input.visible,
+  };
+}

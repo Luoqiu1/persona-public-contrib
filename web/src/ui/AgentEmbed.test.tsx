@@ -464,10 +464,11 @@ describe("Markdown <agent-embed> integration", () => {
       boxTop = 180;
       boxRectSpy.mockImplementation(() => new DOMRect(0, boxTop, 800, 600));
 
-      // At the bottom of the scrollable container (belowSpace = 0), shrinking from 600 -> 260 is deferred.
+      // At the bottom of the scrollable container (belowSpace = 0), shrinking from 600 -> 260 is fully deferred
+      // without dispatching persona:html-card-resize (appliedH === currH), so ChatView keeps following.
       scScrollTop = scScrollHeight - scClientHeight;
       await sendResize(260);
-      expect(resizeEvents).toHaveLength(2);
+      expect(resizeEvents).toHaveLength(1);
       expect(iframe.style.height).toBe("600px");
 
       // Scrolling up creates space below the viewport (belowSpace = 400 >= 340) and releases the deferred shrink.
@@ -476,7 +477,7 @@ describe("Markdown <agent-embed> integration", () => {
         sc.dispatchEvent(new Event("scroll"));
       });
       expect(iframe.style.height).toBe("260px");
-      expect(resizeEvents).toHaveLength(3);
+      expect(resizeEvents).toHaveLength(2);
     } finally {
       await act(async () => {
         localRoot.unmount();

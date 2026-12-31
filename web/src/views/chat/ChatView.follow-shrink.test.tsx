@@ -45,6 +45,7 @@ vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 vi.mock("./InboxBack", () => ({ InboxBack: () => null }));
 
+import { jumpLabel } from "../../lib/disclosure";
 import { applyCompleteSessions, reset } from "../../lib/store";
 const { ChatView } = await import("../shell/chat/ChatView");
 
@@ -256,6 +257,44 @@ describe("ChatView stays at the end while content shrinks", () => {
     size.scrollHeight = 2100;
     act(() => sizesChanged());
     expect(scroller.scrollTop).toBe(1230);
+
+    // After UNFOLD_PAUSE, because the resize left the viewport away from the end (gap = 2600 - 1230 - 800 = 570 > REPIN_NEAR),
+    // ChatView exits following via follow(false) and exposes the return-to-bottom jump pill.
+    size.scrollHeight = 2600;
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(host.textContent).toContain(jumpLabel(false));
+  });
+
+  it("resumes bottom following after UNFOLD_PAUSE when an AgentEmbed resize stays near the end", () => {
+    const scroller = openAtEnd();
+    const embed = document.createElement("div");
+    embed.setAttribute("data-agent-embed", "ready");
+    scroller.append(embed);
+
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, size.clientHeight);
+      if (this === embed) return new DOMRect(0, 180, 800, 320);
+      return new DOMRect();
+    });
+
+    // Small +40px growth near the bottom (gap = 40 <= REPIN_NEAR 100).
+    act(() => {
+      embed.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+    size.scrollHeight = 2040;
+    act(() => sizesChanged());
+    expect(scroller.scrollTop).toBe(1200);
+
+    // After UNFOLD_PAUSE without user movement, ChatView resumes following and tracks subsequent streaming growth.
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(scroller.scrollTop).toBe(1240);
+    size.scrollHeight = 2300;
+    act(() => sizesChanged());
+    expect(scroller.scrollTop).toBe(1500);
   });
 
   it("ignores persona:html-card-resize from an off-screen AgentEmbed above the viewport and preserves atEnd following and shiftAbove compensation", () => {

@@ -49,6 +49,20 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
   return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
 }
 
+/** Returns the scroll container and box rects together with viewport visibility (treats unmocked zero-rect jsdom containers as visible). */
+function measureScrollAnchor(boxEl: HTMLElement, sc: HTMLElement): { visible: boolean; boxTop: number; scTop: number } {
+  const scRect = sc.getBoundingClientRect();
+  const boxRect = boxEl.getBoundingClientRect();
+  if (scRect.width === 0 && scRect.height === 0) {
+    return { visible: true, boxTop: boxRect.top, scTop: scRect.top };
+  }
+  const visible =
+    (boxRect.width > 0 || boxRect.height > 0) &&
+    boxRect.bottom > scRect.top &&
+    boxRect.top < scRect.bottom;
+  return { visible, boxTop: boxRect.top, scTop: scRect.top };
+}
+
 function makeNonce(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -148,6 +162,14 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
       }
       const boxEl = boxRef.current;
       const sc = findScrollParent(boxEl);
+      const anchorBefore = boxEl && sc ? measureScrollAnchor(boxEl, sc) : null;
+      if (anchorBefore && !anchorBefore.visible) {
+        pendingShrinkRef.current = null;
+        pendingAnchorRef.current = null;
+        renderedHeightRef.current = targetH;
+        setRenderedHeight(targetH);
+        return;
+      }
       if (boxEl) {
         boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
       }
@@ -167,11 +189,11 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
         pendingShrinkRef.current = null;
       }
       if (appliedH === currH) return;
-      if (boxEl && sc) {
+      if (anchorBefore && sc) {
         pendingAnchorRef.current = {
           sc,
-          boxTopBefore: boxEl.getBoundingClientRect().top,
-          scTopBefore: sc.getBoundingClientRect().top,
+          boxTopBefore: anchorBefore.boxTop,
+          scTopBefore: anchorBefore.scTop,
         };
       }
       renderedHeightRef.current = appliedH;
@@ -218,12 +240,13 @@ export function AgentEmbed({ mid, cwd, path, readOnly }: AgentEmbedProps) {
       if (appliedH === targetH) pendingShrinkRef.current = null;
       if (appliedH !== currH) {
         const boxEl = boxRef.current;
-        if (boxEl) {
+        const anchorBefore = boxEl ? measureScrollAnchor(boxEl, sc) : null;
+        if (boxEl && anchorBefore?.visible) {
           boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
           pendingAnchorRef.current = {
             sc,
-            boxTopBefore: boxEl.getBoundingClientRect().top,
-            scTopBefore: sc.getBoundingClientRect().top,
+            boxTopBefore: anchorBefore.boxTop,
+            scTopBefore: anchorBefore.scTop,
           };
         }
         renderedHeightRef.current = appliedH;

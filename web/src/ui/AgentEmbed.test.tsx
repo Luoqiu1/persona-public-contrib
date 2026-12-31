@@ -534,4 +534,80 @@ describe("Markdown <agent-embed> integration", () => {
       });
     }
   });
+
+  it("skips resize anchoring and deferred shrink when the embed is off-screen above the viewport", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(makeHtmlResponse("<div>Off-screen widget</div>"));
+
+    const sc = document.createElement("div");
+    sc.setAttribute("data-chat-scroll", "");
+    Object.defineProperty(sc, "scrollHeight", { configurable: true, value: 1800 });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, value: 600 });
+    let scScrollTop = 1200;
+    Object.defineProperty(sc, "scrollTop", {
+      configurable: true,
+      get: () => scScrollTop,
+      set: (v: number) => {
+        scScrollTop = v;
+      },
+    });
+    host.append(sc);
+
+    const resizeEvents: Event[] = [];
+    sc.addEventListener("persona:html-card-resize", (e) => resizeEvents.push(e));
+
+    const localRoot = createRoot(sc);
+    try {
+      await act(async () => {
+        localRoot.render(
+          <AgentEmbed
+            mid="m1"
+            cwd="/Users/alice"
+            path="/Users/alice/.gemini/antigravity/brain/c1/offscreen.html"
+          />,
+        );
+      });
+      await settle();
+
+      const box = sc.querySelector<HTMLElement>('[data-agent-embed="ready"]')!;
+      const iframe = sc.querySelector("iframe")!;
+      const nonce = /"nonce":"([^"]+)"/.exec(iframe.getAttribute("srcdoc") ?? "")![1];
+      const fakeWindow = { postMessage: vi.fn() };
+      Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWindow });
+
+      vi.spyOn(sc, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+      // Completely above the scroll viewport (bottom = -180 <= scRect.top = 0).
+      vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -500, 800, 320));
+
+      const sendResize = async (height: number) => {
+        await act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: fakeWindow as unknown as Window,
+              data: { __personaAgentEmbed: true, nonce, kind: "resize", height },
+            }),
+          );
+        });
+      };
+
+      // Initial settle
+      await sendResize(320);
+      expect(iframe.style.height).toBe("320px");
+
+      // Post-settle growth while completely off-screen above viewport must NOT dispatch persona:html-card-resize or touch scrollTop.
+      await sendResize(640);
+      expect(iframe.style.height).toBe("640px");
+      expect(resizeEvents).toHaveLength(0);
+      expect(scScrollTop).toBe(1200);
+
+      // Post-settle shrink while completely off-screen above viewport applies immediately without deferring or dispatching.
+      await sendResize(240);
+      expect(iframe.style.height).toBe("240px");
+      expect(resizeEvents).toHaveLength(0);
+      expect(scScrollTop).toBe(1200);
+    } finally {
+      await act(async () => {
+        localRoot.unmount();
+      });
+    }
+  });
 });

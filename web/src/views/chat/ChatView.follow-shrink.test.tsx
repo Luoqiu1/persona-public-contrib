@@ -257,4 +257,49 @@ describe("ChatView stays at the end while content shrinks", () => {
     act(() => sizesChanged());
     expect(scroller.scrollTop).toBe(1230);
   });
+
+  it("ignores persona:html-card-resize from an off-screen AgentEmbed above the viewport and preserves atEnd following and shiftAbove compensation", () => {
+    const scroller = openAtEnd();
+    const embed = document.createElement("div");
+    embed.setAttribute("data-agent-embed", "ready");
+    scroller.append(embed);
+    const seg = document.createElement("div");
+    seg.setAttribute("data-segment", "");
+    scroller.append(seg);
+
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, size.clientHeight);
+      // Completely above the scroll container viewport (bottom = -200 <= scRect.top = 0).
+      if (this === embed) return new DOMRect(0, -500, 800, 300);
+      if (this === seg) return new DOMRect(0, -500, 800, 600);
+      return new DOMRect();
+    });
+
+    // 1) While following at the bottom (atEnd = true), an off-screen embed resize must NOT clear atEnd or set a disclosure anchor.
+    act(() => {
+      embed.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+    size.scrollHeight = 2400;
+    act(() => sizesChanged());
+    expect(scroller.scrollTop).toBe(1600);
+
+    // 2) While scrolled up reading (atEnd = false), an off-screen resize above the viewport must leave normal shiftAbove compensation intact.
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
+      scroller.scrollTop = 900;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    act(() => {
+      embed.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
+    });
+    size.scrollHeight = 2700;
+    const observers = (globalThis as unknown as { __resizeObservers: Array<(entries: ResizeObserverEntry[]) => void> }).__resizeObservers;
+    act(() => {
+      for (const cb of observers) cb([{ target: seg, borderBoxSize: [{ blockSize: 300 }], contentRect: new DOMRect(0, 0, 800, 300) } as unknown as ResizeObserverEntry]);
+    });
+    act(() => {
+      for (const cb of observers) cb([{ target: seg, borderBoxSize: [{ blockSize: 600 }], contentRect: new DOMRect(0, 0, 800, 600) } as unknown as ResizeObserverEntry]);
+    });
+    expect(scroller.scrollTop).toBe(1200);
+  });
 });

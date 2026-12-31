@@ -2668,6 +2668,13 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
       const target = e.target instanceof Element ? e.target : null;
       const card = target?.closest("[data-assistant-card='html'], [data-agent-embed='ready']") ?? target;
       if (!card || !sc.contains(card)) return;
+      const cardRect = card.getBoundingClientRect();
+      const scRect = sc.getBoundingClientRect();
+      if (scRect.width > 0 || scRect.height > 0) {
+        if ((cardRect.width === 0 && cardRect.height === 0) || cardRect.bottom <= scRect.top || cardRect.top >= scRect.bottom) {
+          return;
+        }
+      }
       cancelNavigation();
       atEnd.current = false;
       scrollMode.current = "disclosure_anchored";
@@ -2677,7 +2684,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
       const a = {
         el: card,
         edge: "top" as const,
-        at: card.getBoundingClientRect().top,
+        at: cardRect.top,
         follow: false,
         quiet: 0,
       };

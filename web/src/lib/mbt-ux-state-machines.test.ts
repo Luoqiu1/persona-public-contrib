@@ -900,7 +900,7 @@ describe("real Web UX state machines (MBT)", () => {
   it("agent-embed resize transitions hold U4 visibility, deferred-shrink, and anchor-emission invariants over 100 seeds x 40 steps", () => {
     type EmbedAction =
       | { kind: "resize"; rawHeight: number; narrow: boolean; visible: boolean; scrollable: boolean; belowSpace: number }
-      | { kind: "scroll_release"; visible: boolean; belowSpace: number }
+      | { kind: "scroll_release"; visible: boolean; scrollable: boolean; belowSpace: number }
       | { kind: "reset" };
 
     interface EmbedObserved {
@@ -931,6 +931,7 @@ describe("real Web UX state machines (MBT)", () => {
         {
           kind: "scroll_release",
           visible: rng.bool(0.75),
+          scrollable: rng.bool(0.8),
           belowSpace: rng.pick(BELOW_SPACES),
         },
         { kind: "reset" },
@@ -964,6 +965,7 @@ describe("real Web UX state machines (MBT)", () => {
         }
         const res = releaseAgentEmbedPendingShrink(state, {
           visible: action.visible,
+          scrollable: action.scrollable,
           belowSpace: action.belowSpace,
         });
         return {
@@ -1032,14 +1034,17 @@ describe("real Web UX state machines (MBT)", () => {
             problems.push("scroll_release must never grow renderedHeight");
           }
           const shrinkApplied = stateBefore.renderedHeight - observed.renderedHeight;
-          if (shrinkApplied > Math.floor(Math.max(0, action.belowSpace))) {
+          if (action.scrollable && shrinkApplied > Math.floor(Math.max(0, action.belowSpace))) {
             problems.push(`scroll_release shrink (${shrinkApplied}) exceeded available belowSpace (${action.belowSpace})`);
+          }
+          if (!action.scrollable && stateBefore.pendingShrink !== null && observed.pendingShrink !== null) {
+            problems.push("non-scrollable release must clear pendingShrink immediately");
           }
           if (observed.dispatchAnchor) {
             problems.push("scroll_release must never dispatch persona:html-card-resize (must not cancel navigation)");
           }
-          if (!action.visible && observed.captureAnchor) {
-            problems.push("off-screen scroll_release must not capture top anchor");
+          if ((!action.visible || !action.scrollable) && observed.captureAnchor) {
+            problems.push("off-screen or non-scrollable scroll_release must not capture top anchor");
           }
         }
         if (observed.changed && observed.renderedHeight === stateBefore.renderedHeight && stateBefore.settled) {

@@ -503,11 +503,12 @@ export function stepAgentEmbedResize(
 }
 
 /**
- * Pure transition for releasing a deferred bottom-edge shrink when the user scrolls away from the end.
+ * Pure transition for releasing a deferred bottom-edge shrink when the user scrolls away from the end
+ * or when the scroll container becomes non-scrollable (`!scrollable`).
  */
 export function releaseAgentEmbedPendingShrink(
   prev: AgentEmbedResizeState,
-  input: { visible: boolean; belowSpace: number },
+  input: { visible: boolean; belowSpace: number; scrollable?: boolean },
 ): AgentEmbedResizeTransition {
   const targetH = prev.pendingShrink;
   if (targetH === null) {
@@ -518,6 +519,14 @@ export function releaseAgentEmbedPendingShrink(
     return {
       state: { ...prev, pendingShrink: null },
       changed: false,
+      dispatchAnchor: false,
+      captureAnchor: false,
+    };
+  }
+  if (input.scrollable === false) {
+    return {
+      state: { settled: prev.settled, renderedHeight: targetH, pendingShrink: null },
+      changed: true,
       dispatchAnchor: false,
       captureAnchor: false,
     };

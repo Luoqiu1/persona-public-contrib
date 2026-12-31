@@ -612,4 +612,110 @@ describe("Markdown <agent-embed> integration", () => {
       });
     }
   });
+
+  it("shares the per-scroller shrink budget across multiple embeds and releases pending shrink when scroller stops scrolling", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(makeHtmlResponse("<div>Multi embed</div>")));
+
+    const roCallbacks: Array<() => void> = [];
+    const origRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        roCallbacks.push(() => cb([], this as unknown as ResizeObserver));
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    const sc = document.createElement("div");
+    sc.setAttribute("data-chat-scroll", "");
+    let scScrollHeight = 1400;
+    let scClientHeight = 600;
+    let scScrollTop = 800; // pinned at bottom (belowSpace = 0)
+    Object.defineProperty(sc, "scrollHeight", { configurable: true, get: () => scScrollHeight });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, get: () => scClientHeight });
+    Object.defineProperty(sc, "scrollTop", {
+      configurable: true,
+      get: () => scScrollTop,
+      set: (v: number) => {
+        scScrollTop = Math.max(0, Math.min(v, Math.max(0, scScrollHeight - scClientHeight)));
+      },
+    });
+    host.append(sc);
+
+    const localRoot = createRoot(sc);
+    try {
+      await act(async () => {
+        localRoot.render(
+          <div>
+            <AgentEmbed mid="m1" cwd="/Users/alice" path="/Users/alice/.gemini/antigravity/brain/c1/a.html" />
+            <AgentEmbed mid="m1" cwd="/Users/alice" path="/Users/alice/.gemini/antigravity/brain/c1/b.html" />
+          </div>,
+        );
+      });
+      await settle();
+
+      const boxes = [...sc.querySelectorAll<HTMLElement>('[data-agent-embed="ready"]')];
+      const iframes = [...sc.querySelectorAll("iframe")];
+      expect(boxes).toHaveLength(2);
+      expect(iframes).toHaveLength(2);
+
+      vi.spyOn(sc, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+      vi.spyOn(boxes[0]!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 800, 500));
+      vi.spyOn(boxes[1]!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 320, 800, 500));
+
+      const nonces = iframes.map((f) => /"nonce":"([^"]+)"/.exec(f.getAttribute("srcdoc") ?? "")![1]);
+      const fakeWindows = iframes.map((f) => {
+        const w = { postMessage: vi.fn() };
+        Object.defineProperty(f, "contentWindow", { configurable: true, value: w });
+        return w;
+      });
+      const sendResize = async (idx: number, height: number) => {
+        await act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: fakeWindows[idx] as unknown as Window,
+              data: { __personaAgentEmbed: true, nonce: nonces[idx], kind: "resize", height },
+            }),
+          );
+        });
+      };
+
+      // Initial settle both embeds to 500px, then request a 300px shrink on each while at the bottom (belowSpace = 0).
+      await sendResize(0, 500);
+      await sendResize(1, 500);
+      await sendResize(0, 200);
+      await sendResize(1, 200);
+      expect(iframes[0]!.style.height).toBe("500px");
+      expect(iframes[1]!.style.height).toBe("500px");
+
+      // User scrolls up by 150px (belowSpace = 150). Both listeners fire in the same scroll event before React commits:
+      // total shrink across BOTH embeds must NOT exceed 150px.
+      scScrollTop = 650;
+      await act(async () => {
+        sc.dispatchEvent(new Event("scroll"));
+      });
+      const h0 = parseInt(iframes[0]!.style.height, 10);
+      const h1 = parseInt(iframes[1]!.style.height, 10);
+      expect((500 - h0) + (500 - h1)).toBe(150);
+      expect(h0).toBe(350);
+      expect(h1).toBe(500);
+
+      // Now the viewport grows so the scroller is no longer scrollable (scrollHeight <= clientHeight);
+      // ResizeObserver releases both remaining pending shrinks immediately without needing another scroll event.
+      scScrollHeight = 800;
+      scClientHeight = 900;
+      scScrollTop = 0;
+      await act(async () => {
+        for (const cb of roCallbacks) cb();
+      });
+      expect(iframes[0]!.style.height).toBe("200px");
+      expect(iframes[1]!.style.height).toBe("200px");
+    } finally {
+      globalThis.ResizeObserver = origRO;
+      await act(async () => {
+        localRoot.unmount();
+      });
+    }
+  });
 });

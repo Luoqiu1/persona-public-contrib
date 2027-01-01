@@ -906,12 +906,18 @@ describe("Markdown <agent-embed> integration", () => {
     const fakeWindow = { postMessage: vi.fn() };
     Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWindow });
 
-    // Forged nonce must not open ImageViewer.
+    // Forged nonce and nonce-less compatible notification must not open ImageViewer.
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent("message", {
           source: fakeWindow as unknown as Window,
           data: { __personaAgentEmbed: true, nonce: "bad-nonce", kind: "open-image", src: png1 },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeWindow as unknown as Window,
+          data: { method: "t3/notifications/open-image", params: { src: png1, name: "Spoof" } },
         }),
       );
     });

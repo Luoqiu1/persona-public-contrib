@@ -160,7 +160,10 @@ function initialResizeState(): AgentEmbedResizeState {
     lastResizeDir: 0,
     oscillationFlips: 0,
     runawayGrowthSteps: 0,
+    lastGrowthDelta: 0,
+    runawayFirstDelta: 0,
     oscillationWindowStartMs: 0,
+    lastResizeEventMs: 0,
     oscillationPeakHeight: DEFAULT_AGENT_EMBED_HEIGHT,
     oscillationLockedHeight: null,
   };

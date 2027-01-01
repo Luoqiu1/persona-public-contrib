@@ -16,8 +16,9 @@ export const AGENT_EMBED_MAX_HEIGHT_WIDE = 20_000;
 export const AGENT_EMBED_MIN_HEIGHT = 48;
 
 export const AGENT_EMBED_OSCILLATION_WINDOW_MS = 1_500;
+export const AGENT_EMBED_OSCILLATION_COOLDOWN_MS = 3_000;
 export const AGENT_EMBED_OSCILLATION_THRESHOLD = 4;
-export const AGENT_EMBED_RUNAWAY_GROWTH_THRESHOLD = 12;
+export const AGENT_EMBED_RUNAWAY_GROWTH_THRESHOLD = 8;
 export const AGENT_EMBED_LIGHTBOX_MAX_IMAGES = 100;
 export const AGENT_EMBED_LIGHTBOX_MAX_SRC_BYTES = 16 * 1024 * 1024;
 
@@ -545,27 +546,28 @@ function sanitizeImageLabel(raw: unknown): string | undefined {
 /**
  * Parses an image-lightbox request sent by an `<agent-embed>` iframe:
  * - Shim / native protocol: `{ __personaAgentEmbed: true, nonce, kind: "open-image", src?, name?, images?, index? }`
- *   (requires exact `nonce` match).
- * - Compatible page-initiated protocol: `{ method: "t3/notifications/open-image" | "persona/notifications/open-image", params: { src?, name?, images?, index? } }`
- *   (still verified against `event.source === iframe.contentWindow` by the host and strictly URL-sanitized).
+ * - Compatible notification protocol: `{ method: "t3/notifications/open-image" | "persona/notifications/open-image", nonce, params: { src?, name?, images?, index? } }`
+ *
+ * Both protocols require an exact non-empty `nonce` match (preventing arbitrary scripts inside the
+ * `allow-scripts` iframe from invoking host-chrome ImageViewer spoofing) and strict URL sanitization.
  */
 export function parseAgentEmbedLightboxMessage(
   data: unknown,
   expectedNonce: string,
 ): AgentEmbedLightboxRequest | null {
   if (!data || typeof data !== "object") return null;
+  if (typeof expectedNonce !== "string" || !expectedNonce) return null;
   const msg = data as Record<string, unknown>;
+  if (msg.nonce !== expectedNonce) return null;
   let payload: Record<string, unknown> | null = null;
   if (msg.__personaAgentEmbed === true) {
-    if (msg.nonce !== expectedNonce || msg.kind !== "open-image") return null;
+    if (msg.kind !== "open-image") return null;
     payload = msg;
   } else if (
     (msg.method === "t3/notifications/open-image" || msg.method === "persona/notifications/open-image") &&
     msg.params &&
     typeof msg.params === "object"
   ) {
-    // If a nonce field is present on a compatible notification, it must match.
-    if ("nonce" in msg && msg.nonce !== expectedNonce) return null;
     payload = msg.params as Record<string, unknown>;
   } else {
     return null;
@@ -617,13 +619,19 @@ export interface AgentEmbedResizeState {
   lastResizeDir?: -1 | 0 | 1;
   /** Count of consecutive alternating direction flips within the oscillation window. */
   oscillationFlips?: number;
-  /** Count of consecutive rapid same-direction growths within the oscillation window (catches `110vh` runaway feedback). */
+  /** Count of consecutive non-decreasing accelerating growth steps within the oscillation window (catches `110vh` runaway feedback). */
   runawayGrowthSteps?: number;
-  /** Timestamp (ms) of the previous direction flip or start of the oscillation window. */
+  /** Previous positive height delta in the current accelerating-growth run. */
+  lastGrowthDelta?: number;
+  /** Initial positive height delta of the current accelerating-growth run (requires super-linear growth `delta > runawayFirstDelta`). */
+  runawayFirstDelta?: number;
+  /** Timestamp (ms) of the start of the current oscillation/runaway detection window. */
   oscillationWindowStartMs?: number;
+  /** Timestamp (ms) of the last observed resize report (used to release a lock only after a full quiet cooldown). */
+  lastResizeEventMs?: number;
   /** Peak clamped height observed during the current oscillation burst. */
   oscillationPeakHeight?: number;
-  /** When set, height is locked to this peak value to stop `vh`/feedback oscillation loops. */
+  /** When set, height is locked to this peak value to stop `vh`/feedback oscillation loops until a quiet cooldown elapses. */
   oscillationLockedHeight?: number | null;
 }
 
@@ -655,6 +663,7 @@ export function stepAgentEmbedResize(
   input: AgentEmbedResizeInput,
 ): AgentEmbedResizeTransition {
   const rawClamped = Math.max(AGENT_EMBED_MIN_HEIGHT, clampAgentEmbedHeight(input.rawHeight, input.narrowViewport));
+  const nowMs = typeof input.nowMs === "number" && Number.isFinite(input.nowMs) ? input.nowMs : null;
 
   if (!prev.settled) {
     return {
@@ -665,7 +674,10 @@ export function stepAgentEmbedResize(
         lastResizeDir: 0,
         oscillationFlips: 0,
         runawayGrowthSteps: 0,
+        lastGrowthDelta: 0,
+        runawayFirstDelta: 0,
         oscillationWindowStartMs: 0,
+        lastResizeEventMs: nowMs ?? 0,
         oscillationPeakHeight: rawClamped,
         oscillationLockedHeight: null,
       },
@@ -676,87 +688,119 @@ export function stepAgentEmbedResize(
     };
   }
 
-  // Once oscillation-locked (e.g. a `100vh` feedback loop), clamp the locked height to the current
-  // viewport cap (so narrow/wide breakpoint switches still respect the cap) and ignore further churn.
+  // Once oscillation-locked (e.g. a `100vh`/`110vh` feedback loop), ignore further churn while
+  // updates keep arriving, and release the lock only after a full quiet cooldown with no resize
+  // reports so legitimate later user interactions or deferred layout changes can still resize.
+  let effectivePrev = prev;
   if (prev.oscillationLockedHeight != null) {
-    const lockedCap = clampAgentEmbedHeight(prev.oscillationLockedHeight, input.narrowViewport);
-    const currH = prev.renderedHeight;
-    if (lockedCap === currH) {
-      return {
-        state: {
-          ...prev,
-          pendingShrink: null,
-          oscillationLockedHeight: lockedCap,
-        },
-        changed: false,
-        dispatchAnchor: false,
-        captureAnchor: false,
-        oscillationLocked: true,
+    const quietElapsed =
+      nowMs !== null &&
+      typeof prev.lastResizeEventMs === "number" &&
+      prev.lastResizeEventMs > 0 &&
+      nowMs >= prev.lastResizeEventMs &&
+      nowMs - prev.lastResizeEventMs >= AGENT_EMBED_OSCILLATION_COOLDOWN_MS;
+    if (quietElapsed) {
+      effectivePrev = {
+        ...prev,
+        lastResizeDir: 0,
+        oscillationFlips: 0,
+        runawayGrowthSteps: 0,
+        lastGrowthDelta: 0,
+        runawayFirstDelta: 0,
+        oscillationWindowStartMs: 0,
+        oscillationPeakHeight: prev.renderedHeight,
+        oscillationLockedHeight: null,
       };
-    }
-    if (!input.visible) {
+    } else {
+      const lockedCap = clampAgentEmbedHeight(prev.oscillationLockedHeight, input.narrowViewport);
+      const currH = prev.renderedHeight;
+      const nextLastEventMs =
+        nowMs !== null && rawClamped !== lockedCap ? nowMs : (prev.lastResizeEventMs ?? 0);
+      if (lockedCap === currH) {
+        return {
+          state: {
+            ...prev,
+            pendingShrink: null,
+            lastResizeEventMs: nextLastEventMs,
+            oscillationLockedHeight: lockedCap,
+          },
+          changed: false,
+          dispatchAnchor: false,
+          captureAnchor: false,
+          oscillationLocked: true,
+        };
+      }
+      if (!input.visible) {
+        return {
+          state: {
+            ...prev,
+            renderedHeight: lockedCap,
+            pendingShrink: null,
+            lastResizeEventMs: nextLastEventMs,
+            oscillationLockedHeight: lockedCap,
+          },
+          changed: true,
+          dispatchAnchor: false,
+          captureAnchor: false,
+          oscillationLocked: true,
+        };
+      }
+      let appliedH = lockedCap;
+      let pendingShrink: number | null = null;
+      if (lockedCap < currH && input.scrollable) {
+        const maxShrink = Math.floor(Math.max(0, input.belowSpace));
+        if (currH - lockedCap > maxShrink) {
+          appliedH = Math.max(lockedCap, currH - maxShrink);
+          pendingShrink = lockedCap;
+        }
+      }
+      if (appliedH === currH) {
+        return {
+          state: {
+            ...prev,
+            pendingShrink,
+            lastResizeEventMs: nextLastEventMs,
+            oscillationLockedHeight: lockedCap,
+          },
+          changed: false,
+          dispatchAnchor: false,
+          captureAnchor: false,
+          oscillationLocked: true,
+        };
+      }
       return {
         state: {
           ...prev,
-          renderedHeight: lockedCap,
-          pendingShrink: null,
+          renderedHeight: appliedH,
+          pendingShrink,
+          lastResizeEventMs: nextLastEventMs,
           oscillationLockedHeight: lockedCap,
         },
         changed: true,
-        dispatchAnchor: false,
-        captureAnchor: false,
+        dispatchAnchor: true,
+        captureAnchor: true,
         oscillationLocked: true,
       };
     }
-    let appliedH = lockedCap;
-    let pendingShrink: number | null = null;
-    if (lockedCap < currH && input.scrollable) {
-      const maxShrink = Math.floor(Math.max(0, input.belowSpace));
-      if (currH - lockedCap > maxShrink) {
-        appliedH = Math.max(lockedCap, currH - maxShrink);
-        pendingShrink = lockedCap;
-      }
-    }
-    if (appliedH === currH) {
-      return {
-        state: {
-          ...prev,
-          pendingShrink,
-          oscillationLockedHeight: lockedCap,
-        },
-        changed: false,
-        dispatchAnchor: false,
-        captureAnchor: false,
-        oscillationLocked: true,
-      };
-    }
-    return {
-      state: {
-        ...prev,
-        renderedHeight: appliedH,
-        pendingShrink,
-        oscillationLockedHeight: lockedCap,
-      },
-      changed: true,
-      dispatchAnchor: true,
-      captureAnchor: true,
-      oscillationLocked: true,
-    };
   }
 
-  const currH = prev.renderedHeight;
+  const currH = effectivePrev.renderedHeight;
   let targetH = rawClamped;
-  let lastResizeDir: -1 | 0 | 1 = prev.lastResizeDir ?? 0;
-  let oscillationFlips = prev.oscillationFlips ?? 0;
-  let runawayGrowthSteps = prev.runawayGrowthSteps ?? 0;
-  let oscillationWindowStartMs = prev.oscillationWindowStartMs ?? 0;
-  let oscillationPeakHeight = Math.max(prev.oscillationPeakHeight ?? currH, currH);
+  let lastResizeDir: -1 | 0 | 1 = effectivePrev.lastResizeDir ?? 0;
+  let oscillationFlips = effectivePrev.oscillationFlips ?? 0;
+  let runawayGrowthSteps = effectivePrev.runawayGrowthSteps ?? 0;
+  let lastGrowthDelta = effectivePrev.lastGrowthDelta ?? 0;
+  let runawayFirstDelta = effectivePrev.runawayFirstDelta ?? 0;
+  let oscillationWindowStartMs = effectivePrev.oscillationWindowStartMs ?? 0;
+  let lastResizeEventMs = effectivePrev.lastResizeEventMs ?? 0;
+  let oscillationPeakHeight = Math.max(effectivePrev.oscillationPeakHeight ?? currH, currH);
   let oscillationLockedHeight: number | null = null;
 
   if (targetH !== currH) {
     const dir: -1 | 1 = targetH > currH ? 1 : -1;
-    const nowMs = typeof input.nowMs === "number" && Number.isFinite(input.nowMs) ? input.nowMs : null;
+    const delta = Math.abs(targetH - currH);
     if (nowMs !== null) {
+      lastResizeEventMs = nowMs;
       const withinWindow =
         oscillationWindowStartMs > 0 &&
         nowMs >= oscillationWindowStartMs &&
@@ -764,11 +808,15 @@ export function stepAgentEmbedResize(
       if (!withinWindow) {
         oscillationFlips = 0;
         runawayGrowthSteps = dir === 1 ? 1 : 0;
+        lastGrowthDelta = dir === 1 ? delta : 0;
+        runawayFirstDelta = dir === 1 ? delta : 0;
         oscillationWindowStartMs = nowMs;
         oscillationPeakHeight = Math.max(currH, targetH);
       } else if (lastResizeDir !== 0 && dir !== lastResizeDir) {
         oscillationFlips += 1;
         runawayGrowthSteps = dir === 1 ? 1 : 0;
+        lastGrowthDelta = dir === 1 ? delta : 0;
+        runawayFirstDelta = dir === 1 ? delta : 0;
         oscillationPeakHeight = Math.max(oscillationPeakHeight, currH, targetH);
         if (oscillationFlips >= AGENT_EMBED_OSCILLATION_THRESHOLD) {
           oscillationLockedHeight = clampAgentEmbedHeight(oscillationPeakHeight, input.narrowViewport);
@@ -777,13 +825,31 @@ export function stepAgentEmbedResize(
       } else {
         oscillationPeakHeight = Math.max(oscillationPeakHeight, currH, targetH);
         if (dir === 1) {
-          runawayGrowthSteps += 1;
-          if (runawayGrowthSteps >= AGENT_EMBED_RUNAWAY_GROWTH_THRESHOLD) {
-            oscillationLockedHeight = clampAgentEmbedHeight(oscillationPeakHeight, input.narrowViewport);
-            targetH = oscillationLockedHeight;
+          if (lastGrowthDelta <= 0) {
+            runawayGrowthSteps = 1;
+            lastGrowthDelta = delta;
+            runawayFirstDelta = delta;
+          } else if (delta >= lastGrowthDelta) {
+            runawayGrowthSteps += 1;
+            lastGrowthDelta = delta;
+            if (
+              runawayGrowthSteps >= AGENT_EMBED_RUNAWAY_GROWTH_THRESHOLD &&
+              delta > runawayFirstDelta
+            ) {
+              oscillationLockedHeight = clampAgentEmbedHeight(oscillationPeakHeight, input.narrowViewport);
+              targetH = oscillationLockedHeight;
+            }
+          } else {
+            // Ordinary progressive or decelerating growth (e.g. images decoding across frames)
+            // resets the accelerating-runaway counter instead of tripping the lock.
+            runawayGrowthSteps = 1;
+            lastGrowthDelta = delta;
+            runawayFirstDelta = delta;
           }
         } else {
           runawayGrowthSteps = 0;
+          lastGrowthDelta = 0;
+          runawayFirstDelta = 0;
         }
       }
     }
@@ -794,7 +860,10 @@ export function stepAgentEmbedResize(
     lastResizeDir,
     oscillationFlips,
     runawayGrowthSteps,
+    lastGrowthDelta,
+    runawayFirstDelta,
     oscillationWindowStartMs,
+    lastResizeEventMs,
     oscillationPeakHeight,
     oscillationLockedHeight,
   };

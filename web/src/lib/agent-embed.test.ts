@@ -9,6 +9,7 @@ import {
 import {
   AGENT_EMBED_MAX_HEIGHT_NARROW,
   AGENT_EMBED_MAX_HEIGHT_WIDE,
+  AGENT_EMBED_OSCILLATION_COOLDOWN_MS,
   AGENT_EMBED_OSCILLATION_THRESHOLD,
   AGENT_EMBED_OSCILLATION_WINDOW_MS,
   AGENT_EMBED_RUNAWAY_GROWTH_THRESHOLD,
@@ -373,11 +374,37 @@ describe("agent-embed document shim, Tailwind rewrite, theme mapping, and CSP", 
     expect(state.oscillationLockedHeight).toBe(1260);
     expect(state.renderedHeight).toBe(1260);
 
-    // Subsequent oscillation reports are ignored once locked.
+    // Subsequent oscillation reports are ignored while updates keep arriving inside cooldown.
     const ignored = step(700, 1400);
     expect(ignored.changed).toBe(false);
     expect(ignored.oscillationLocked).toBe(true);
     expect(state.renderedHeight).toBe(1260);
+
+    // After a full quiet cooldown with no resize events, a legitimate later resize is accepted again.
+    const recovered = step(1680, 1400 + AGENT_EMBED_OSCILLATION_COOLDOWN_MS);
+    expect(recovered.oscillationLocked).toBe(false);
+    expect(recovered.changed).toBe(true);
+    expect(state.renderedHeight).toBe(1680);
+
+    // Ordinary progressive multi-asset growth (e.g. 16 equal-height or varied-height images decoding
+    // across successive frames within 1.5s) must NOT trip the runaway lock.
+    let multiImg: AgentEmbedResizeState = { settled: false, renderedHeight: 160, pendingShrink: null };
+    let imgH = 200;
+    const imgSteps = [220, 220, 220, 220, 220, 220, 220, 220, 220, 220, 180, 260, 220, 190, 240, 210];
+    imgSteps.forEach((delta, i) => {
+      imgH += delta;
+      const res = stepAgentEmbedResize(multiImg, {
+        rawHeight: imgH,
+        narrowViewport: false,
+        visible: true,
+        scrollable: true,
+        belowSpace: 2000,
+        nowMs: 3000 + i * 30,
+      });
+      multiImg = res.state;
+      expect(res.oscillationLocked).toBe(false);
+    });
+    expect(multiImg.renderedHeight).toBe(imgH);
 
     // Slow legitimate user tab toggles spaced beyond the oscillation window do NOT lock.
     let slow: AgentEmbedResizeState = { settled: false, renderedHeight: 160, pendingShrink: null };
@@ -501,11 +528,33 @@ describe("agent-embed document shim, Tailwind rewrite, theme mapping, and CSP", 
       ),
     ).toBeNull();
 
-    // Compatible page-initiated notification is accepted with strict URL sanitization.
+    // Compatible notification without nonce or with a mismatched nonce is rejected (prevents host-chrome spoofing).
     expect(
       parseAgentEmbedLightboxMessage(
         {
           method: "t3/notifications/open-image",
+          params: { src: pngA, name: "Missing Nonce" },
+        },
+        "n-ok",
+      ),
+    ).toBeNull();
+    expect(
+      parseAgentEmbedLightboxMessage(
+        {
+          method: "persona/notifications/open-image",
+          nonce: "wrong-nonce",
+          params: { src: pngA, name: "Wrong Nonce" },
+        },
+        "n-ok",
+      ),
+    ).toBeNull();
+
+    // Compatible notification with matching nonce is accepted with strict URL sanitization.
+    expect(
+      parseAgentEmbedLightboxMessage(
+        {
+          method: "t3/notifications/open-image",
+          nonce: "n-ok",
           params: {
             src: pngA,
             name: "Report Diagram",
@@ -523,11 +572,12 @@ describe("agent-embed document shim, Tailwind rewrite, theme mapping, and CSP", 
       index: 0,
     });
 
-    // Compatible notification with only malicious URLs returns null.
+    // Compatible notification with matching nonce but only malicious URLs returns null.
     expect(
       parseAgentEmbedLightboxMessage(
         {
           method: "t3/notifications/open-image",
+          nonce: "n-ok",
           params: { src: "https://evil.example/a.png" },
         },
         "n-ok",
